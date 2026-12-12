@@ -1,0 +1,3243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Android 图形渲染架构</title>
+<style>
+/* ============================================================
+   Course Deck · 统一视觉规范
+   register: instrument（浅色、可读性优先）
+   ------------------------------------------------------------
+   这套 token 是「课程阅读」场景的定制：
+   - 浅色系，长时间阅读不刺眼
+   - 正文 18px（比常规大 2 号），行高 1.75
+   - 一个强调色，只用在必须看的地方
+   - 所有间距来自同一套 scale
+   ============================================================ */
+
+:root {
+  /* ── 表面 ── */
+  --bg:        #f7f8fa;
+  --bg-1:      #ffffff;
+  --bg-2:      #f0f2f5;
+  --bg-3:      #e4e8ed;
+  --surface:   #ffffff;
+  --surface-2: #f4f6f8;
+
+  /* ── 文字 ── */
+  --text:      #14181f;
+  --text-dim:  #4d5765;
+  --text-mute: #7b8694;
+
+  /* ── 强调（单一）── */
+  --accent:      #0b62d0;
+  --accent-dim:  #084a9e;
+  --accent-soft: #e4effc;
+  --accent-ink:  #ffffff;
+
+  /* ── 语义色（只用于状态）── */
+  --ok:   #16713b;   --ok-soft:   #e3f5e9;
+  --warn: #8a5b00;   --warn-soft: #fff4d6;
+  --risk: #b42318;   --risk-soft: #fde8e6;
+  --info: #0d6a8a;   --info-soft: #e0f2f7;
+
+  /* ── 边框 ── */
+  --border:       #dde2e8;
+  --border-bright:#a8b2bf;
+
+  /* ── 字体 ── */
+  --font-body: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",
+               "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, "SF Mono", "JetBrains Mono", monospace;
+  --font-head: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+
+  /* ── 字号（比常规大 2 号）── */
+  --t-hero:   40px;
+  --t-h1:     30px;
+  --t-h2:     24px;
+  --t-h3:     20px;
+  --t-body:   18px;      /* 正文 */
+  --t-lead:   20px;
+  --t-small:  15px;
+  --t-label:  13px;
+  --t-tiny:   12px;
+
+  /* ── 行高 ── */
+  --lh-body:  1.75;
+  --lh-tight: 1.35;
+
+  /* ── 间距 scale ── */
+  --s-1: 4px;  --s-2: 8px;  --s-3: 12px; --s-4: 16px;
+  --s-5: 24px; --s-6: 32px; --s-7: 48px; --s-8: 64px; --s-9: 96px;
+
+  /* ── 圆角（只用两级）── */
+  --r-1: 6px;    /* chip / button / inline */
+  --r-2: 10px;   /* frame / panel / card */
+
+  /* ── 阴影 ── */
+  --lift: 0 1px 2px rgba(16,24,40,.05), 0 4px 14px rgba(16,24,40,.06);
+  --lift-strong: 0 8px 30px rgba(16,24,40,.14);
+
+  /* ── 动效 ── */
+  --fast: 120ms;
+  --med:  240ms;
+  --slow: 520ms;
+  --ease: cubic-bezier(.2,.7,.3,1);
+}
+
+/* ── 架构图专用：按语义分类的节点配色 ── */
+:root {
+  --n-proc:    { --n-bg: #eef2f7; --n-st: #8a97a8; };  /* 进程 / 容器 */
+  --n-call:    { --n-bg: #e4effc; --n-st: #0b62d0; };  /* 调用 / 函数 */
+  --n-thread:  { --n-bg: #fbeaf3; --n-st: #a8386e; };  /* 线程 */
+  --n-buffer:  { --n-bg: #e3f5e9; --n-st: #16713b; };  /* 缓冲 / 数据 */
+  --n-gpu:     { --n-bg: #fff4d6; --n-st: #8a5b00; };  /* GPU / 硬件 */
+  --n-remote:  { --n-bg: #e0f2f7; --n-st: #0d6a8a; };  /* 跨进程 */
+}
+
+/* ============================================================
+   基础排版
+   ============================================================ */
+* { box-sizing: border-box; }
+
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-head);
+  font-weight: 700;
+  line-height: var(--lh-tight);
+  margin: 0;
+  letter-spacing: -.01em;
+}
+h1 { font-size: var(--t-h1); }
+h2 { font-size: var(--t-h2); }
+h3 { font-size: var(--t-h3); }
+
+p { margin: 0 0 var(--s-4); }
+
+a { color: var(--accent); text-underline-offset: 3px; }
+
+code, pre, .mono { font-family: var(--font-mono); }
+
+code {
+  font-size: 0.92em;
+  background: var(--bg-2);
+  padding: 2px 6px;
+  border-radius: var(--r-1);
+  overflow-wrap: anywhere;
+}
+
+pre {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  padding: var(--s-4);
+  overflow-x: auto;
+  font-size: var(--t-small);
+  line-height: 1.6;
+  margin: 0 0 var(--s-4);
+}
+pre code { background: none; padding: 0; font-size: inherit; }
+
+ul, ol { margin: 0 0 var(--s-4); padding-left: 1.4em; }
+li { margin-bottom: var(--s-2); }
+
+strong { font-weight: 700; }
+
+/* ============================================================
+   页面骨架
+   ============================================================ */
+.page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: var(--s-8) var(--s-6) var(--s-9);
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 0 0 var(--s-2);
+}
+
+.lead {
+  font-size: var(--t-lead);
+  line-height: 1.6;
+  color: var(--text-dim);
+  max-width: 68ch;
+  margin: var(--s-3) 0 0;
+}
+
+section { margin-top: var(--s-8); }
+
+.sec-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
+  padding-bottom: var(--s-2);
+  border-bottom: 1px solid var(--border);
+}
+.sec-head h2 { margin: 0; }
+.sec-head .ve-label,
+.sec-label {
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  color: var(--text-mute);
+  white-space: nowrap;
+}
+
+/* 字距只对拉丁字母有意义。
+   中文标签加了 letter-spacing 会出现人为的缝隙（「全 局」），
+   uppercase 对中文也是空操作 —— 所以只在纯 ASCII 时才启用。 */
+.sec-head .ve-label:only-child,
+.sec-label:only-child {
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.sec-label[data-ascii],
+.sec-head .ve-label[data-ascii] {
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+/* ============================================================
+   卡片 / 面板
+   ============================================================ */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  padding: var(--s-5);
+}
+.card + .card { margin-top: var(--s-4); }
+
+.card-title {
+  font-size: var(--t-h3);
+  font-weight: 700;
+  margin-bottom: var(--s-2);
+}
+
+.grid {
+  display: grid;
+  gap: var(--s-4);
+}
+.grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+.grid.cols-3 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+
+/* ============================================================
+   架构图
+   ============================================================ */
+.arch-figure {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  padding: var(--s-5);
+  margin: 0 0 var(--s-5);
+}
+
+.arch-figure svg { width: 100%; height: auto; display: block; }
+
+.arch-caption {
+  margin-top: var(--s-4);
+  padding-top: var(--s-3);
+  border-top: 1px dashed var(--border);
+  color: var(--text-dim);
+  font-size: var(--t-small);
+}
+
+/* 节点 */
+.arch-node { cursor: pointer; }
+.arch-node .arch-box { transition: stroke-width var(--fast) var(--ease); }
+.arch-node:hover .arch-box,
+.arch-node:focus-visible .arch-box,
+.arch-node.hot .arch-box {
+  stroke-width: 2.6;
+}
+.arch-node:focus { outline: none; }
+.arch-node:focus-visible .arch-box { stroke-dasharray: 5 3; }
+.arch-node.dim { opacity: .3; }
+
+/* 连线 */
+.arch-edge { transition: opacity var(--fast) var(--ease); }
+.arch-edge.dim { opacity: .14; }
+.arch-edge.hot { stroke-width: 3; }
+
+/* 标签 */
+.arch-elabel text { user-select: none; }
+
+/* 图例 */
+.arch-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-4);
+  margin-top: var(--s-4);
+  padding-top: var(--s-3);
+  border-top: 1px dashed var(--border);
+  font-size: var(--t-small);
+  color: var(--text-dim);
+}
+.arch-legend .item { display: inline-flex; align-items: center; gap: var(--s-2); }
+.arch-legend .swatch {
+  width: 26px; height: 0; border-top-width: 2.5px; border-top-style: solid;
+  display: inline-block;
+}
+.arch-legend .swatch.box {
+  width: 18px; height: 14px; border: 1.6px solid; border-radius: 4px;
+  border-top-width: 1.6px;
+}
+.arch-legend .swatch.dash { border-top-style: dashed; }
+
+/* ============================================================
+   交互详情侧栏
+   ============================================================ */
+.detail-panel {
+  position: fixed;
+  top: 0; right: 0;
+  width: min(460px, 92vw);
+  height: 100vh;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  box-shadow: var(--lift-strong);
+  transform: translateX(102%);
+  transition: transform var(--med) var(--ease);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+}
+.detail-panel.open { transform: translateX(0); }
+
+.detail-panel header {
+  padding: var(--s-5) var(--s-5) var(--s-3);
+  border-bottom: 1px solid var(--border);
+}
+.detail-panel .dp-title { font-size: var(--t-h3); font-weight: 700; }
+.detail-panel .dp-sub {
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  color: var(--text-mute);
+  margin-top: var(--s-1);
+}
+.detail-panel .dp-body { padding: var(--s-5); overflow-y: auto; flex: 1; }
+.detail-panel .dp-close {
+  position: absolute; top: var(--s-4); right: var(--s-4);
+  width: 32px; height: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  background: var(--surface);
+  font-size: 18px; line-height: 1;
+  cursor: pointer; color: var(--text-dim);
+}
+.detail-panel .dp-close:hover { background: var(--bg-2); }
+
+.dp-field { margin-bottom: var(--s-4); }
+.dp-field dt {
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: var(--s-1);
+}
+.dp-field dd { margin: 0; color: var(--text); }
+
+/* 遮罩 */
+.scrim {
+  position: fixed; inset: 0;
+  background: rgba(16,24,40,.32);
+  opacity: 0; pointer-events: none;
+  transition: opacity var(--med) var(--ease);
+  z-index: 80;
+}
+.scrim.open { opacity: 1; pointer-events: auto; }
+
+/* ============================================================
+   工具条
+   ============================================================ */
+.toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-5);
+  background: rgba(247,248,250,.92);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.toolbar .brand {
+  font-weight: 700;
+  font-size: var(--t-h3);
+  margin-right: auto;
+  display: flex; align-items: center; gap: var(--s-2);
+}
+.toolbar .brand .dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--accent);
+}
+
+.btn {
+  font-family: var(--font-body);
+  font-size: var(--t-small);
+  font-weight: 600;
+  padding: 6px 14px;
+  border: 1px solid var(--border-bright);
+  border-radius: var(--r-1);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: background var(--fast) var(--ease);
+}
+.btn:hover { background: var(--bg-2); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-dim); }
+
+/* ============================================================
+   源码引用块
+   ============================================================ */
+.src-ref {
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  color: var(--text-dim);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--r-1);
+  padding: var(--s-2) var(--s-3);
+  display: inline-block;
+  margin: var(--s-1) 0;
+  overflow-wrap: anywhere;
+}
+.src-ref a { text-decoration: underline; text-underline-offset: 2px; }
+.src-ref a:hover { color: var(--accent-2, var(--accent)); }
+
+/* 伪代码 */
+.pseudo {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  overflow: hidden;
+  margin-bottom: var(--s-4);
+}
+.pseudo header {
+  padding: var(--s-2) var(--s-4);
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  color: var(--text-dim);
+  display: flex; justify-content: space-between; gap: var(--s-3);
+}
+.pseudo pre { border: 0; border-radius: 0; margin: 0; background: var(--surface-2); }
+
+/* ============================================================
+   提示条 / 强调框
+   ============================================================ */
+.callout {
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  padding: var(--s-4) var(--s-5);
+  background: var(--surface);
+  margin-bottom: var(--s-4);
+}
+.callout .callout-title {
+  font-weight: 700;
+  font-size: var(--t-h3);
+  margin-bottom: var(--s-2);
+  display: flex; align-items: center; gap: var(--s-2);
+}
+.callout.key     { background: var(--accent-soft); border-color: #bcd9f7; }
+.callout.warn    { background: var(--warn-soft);   border-color: #f0d999; }
+.callout.risk    { background: var(--risk-soft);   border-color: #f4c2bd; }
+.callout.ok      { background: var(--ok-soft);     border-color: #b6dfc5; }
+
+.chip {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  padding: 2px 8px;
+  border-radius: var(--r-1);
+  background: var(--bg-2);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+}
+.chip.call   { background: var(--accent-soft); color: var(--accent-dim); border-color: #bcd9f7; }
+.chip.thread { background: #fbeaf3; color: #8e2f5c; border-color: #f0c4da; }
+.chip.buffer { background: var(--ok-soft); color: #125c31; border-color: #b6dfc5; }
+.chip.gpu    { background: var(--warn-soft); color: #6b4700; border-color: #f0d999; }
+.chip.remote { background: var(--info-soft); color: #0a546e; border-color: #b8dde9; }
+
+/* ============================================================
+   表格
+   ============================================================ */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-small);
+  margin-bottom: var(--s-4);
+}
+th, td {
+  text-align: left;
+  padding: var(--s-3);
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+th { font-weight: 700; color: var(--text-dim); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ============================================================
+   打印 / PDF 导出
+   ============================================================ */
+/* ============================================================
+   打印 / PDF 导出
+   ------------------------------------------------------------
+   目标：导出后仍是一份可读的讲义，而不是一张缩小的网页截图。
+   - 横向 A4，让宽图有足够宽度
+   - 图和它的标题、图注锁在同一页
+   - 去掉装饰性的抬升阴影与粘性工具条
+   ============================================================ */
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 12mm 10mm;
+  }
+
+  html, body {
+    background: #fff !important;
+    font-size: 11pt;
+  }
+
+  .toolbar, .detail-panel, .scrim, .no-print { display: none !important; }
+
+  .page { max-width: none; padding: 0; margin: 0; }
+
+  header { margin-bottom: 6mm; }
+  h1 { font-size: 22pt; }
+  h2 { font-size: 15pt; }
+  .lead { font-size: 12pt; }
+  p, li { font-size: 11pt; line-height: 1.55; }
+
+  section { margin-top: 6mm; break-inside: avoid; page-break-inside: avoid; }
+
+  .arch-figure, .card, .callout, .pseudo, .table-wrap {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* 图不被压扁 */
+  .course-svg { max-height: 150mm; }
+  .arch-figure { padding: 4mm; box-shadow: none; }
+  .card { box-shadow: none; padding: 4mm; }
+
+  /* 打印时把辅助文字和浅色线加粗加深 ——
+     屏幕上 13px/浅灰够用，印在 A4 上会吃力 */
+  .arch-node .arch-sub { font-size: 13.5px; fill: #3b4654; }
+  .arch-node .arch-title { font-size: 15.5px; }
+  .arch-edge-label { font-size: 13px; fill: #2c3542; }
+  .arch-legend { font-size: 12px; }
+  .arch-legend .lg-title { font-size: 12.5px; fill: #3b4654; }
+  .arch-lane-title { font-size: 13.5px; fill: #46505e; }
+  .arch-stepno text { font-size: 13px; }
+
+  /* 浅色连线在纸上容易丢 */
+  .arch-edge[data-kind="fence"],
+  .arch-edge[data-kind="hal"] { stroke-width: 2.6; }
+  .arch-edge { opacity: 1; }
+  .arch-edge.side-path { opacity: .62; }
+
+  /* 悬停态在打印时不该残留 */
+  .arch-node.dim, .arch-edge.dim { opacity: 1 !important; }
+  .arch-node.hot .arch-box, .arch-edge.hot { stroke-width: inherit; }
+
+  a { color: var(--text); text-decoration: none; }
+  code, pre { font-size: 9.5pt; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    transition-duration: .001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+
+/* ============================================================
+   逐步展开播放器
+   ============================================================ */
+.stepper {
+  margin-top: var(--s-4);
+  padding-top: var(--s-4);
+  border-top: 1px dashed var(--border);
+  display: grid;
+  grid-template-columns: auto auto auto auto auto;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.st-btn {
+  width: 36px; height: 36px;
+  border: 1px solid var(--border-bright);
+  border-radius: var(--r-1);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 15px;
+  cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background var(--fast) var(--ease);
+}
+.st-btn:hover { background: var(--bg-2); }
+.st-btn.play { background: var(--accent); border-color: var(--accent); color: #fff; }
+.st-btn.play:hover { background: var(--accent-dim); }
+
+.stepper input[type=range] {
+  flex: 1;
+  min-width: 140px;
+  accent-color: var(--accent);
+  height: 24px;
+}
+
+.st-count {
+  font-family: var(--font-mono);
+  font-size: var(--t-small);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.st-count b { color: var(--accent); font-size: var(--t-body); }
+
+.st-cap {
+  grid-column: 1 / -1;
+  list-style: none;
+  margin: var(--s-2) 0 0;
+  padding: 0;
+  min-height: 3.2em;
+}
+.st-cap li {
+  margin: 0;
+  padding: var(--s-2) 0 var(--s-2) var(--s-4);
+  border-left: 3px solid var(--border);
+  color: var(--text-mute);
+  font-size: var(--t-small);
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity var(--med) var(--ease), transform var(--med) var(--ease);
+}
+.st-cap li.on {
+  opacity: 1;
+  transform: none;
+  border-left-color: var(--accent);
+  color: var(--text);
+}
+.st-cap li::before {
+  content: attr(data-n);
+  font-family: var(--font-mono);
+  color: var(--accent);
+  margin-right: var(--s-2);
+}
+
+/* 步骤态：未到步骤的元素隐藏（不是淡化——淡化会看起来像坏了） */
+.course-svg.stepping [data-step] {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--med) var(--ease);
+}
+.course-svg.stepping [data-step].step-on { opacity: 1; pointer-events: auto; }
+.course-svg.stepping [data-step].step-cur .arch-box {
+  stroke-width: 3;
+  filter: drop-shadow(0 3px 10px rgba(11,98,208,.28));
+}
+.course-svg.stepping [data-step].step-cur { pointer-events: auto; }
+
+.arch-legend .lg-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--text-mute);
+  padding-right: 4px;
+  border-right: 1px solid var(--border);
+  margin-right: 4px;
+}
+.arch-legend .lg-note {
+  font-style: italic;
+  color: var(--text-mute);
+  margin-left: var(--s-2);
+}
+
+/* ============================================================
+   主路径强调：声明了 stepNo 的图，辅助路径降权
+   ============================================================ */
+.arch-edge.side-path { opacity: .40; }
+.arch-edge.main-path { opacity: 1; }
+
+.arch-node.side-node .arch-box { opacity: .58; }
+.arch-node.main-node .arch-box { stroke-width: 2.2; }
+
+.arch-stepno circle {
+  filter: drop-shadow(0 1px 3px rgba(16,24,40,.20));
+}
+
+/* 步骤编号徽章：让「这一步是第几步」在图上直接看得见 */
+.arch-node-step circle { filter: drop-shadow(0 1px 2px rgba(16,24,40,.22)); }
+.arch-node-step text { pointer-events: none; }
+
+/* 侧栏自由文本正文（details.body） */
+.detail-panel .dp-text { margin-top: 10px; }
+.detail-panel .dp-text p { margin: 0 0 10px; line-height: 1.62; }
+.detail-panel .dp-text p:last-child { margin-bottom: 0; }
+.detail-panel .dp-text code {
+  font-family: var(--font-mono); font-size: 12.5px;
+  background: #eef2f7; padding: 1px 4px; border-radius: 3px;
+}
+
+/* ── 课程目录 ─────────────────────────────────────
+   17 节的课程没有导航就没法用 —— 读者只能滚。
+   目录跟着内容一起排版，打印时隐藏（纸质版不需要目录页，
+   因为纸上的页码是连续的）。 */
+.toc {
+  margin: 0 0 34px;
+  padding: 18px 22px 16px;
+  background: #f6f8fa;
+  border: 1px solid #dde3ea;
+  border-radius: 12px;
+}
+.toc-head {
+  font-family: var(--font-mono);
+  font-size: 12.5px; font-weight: 800;
+  letter-spacing: .14em; text-transform: uppercase;
+  color: #6b7684;
+  margin-bottom: 12px;
+}
+.toc ol {
+  list-style: none; margin: 0; padding: 0;
+  columns: 2; column-gap: 40px;
+  /* 栏间一条淡分隔线 —— 17 条连续流下来，
+     没有分隔时读者容易跨栏误读成两栏配对。 */
+  column-rule: 1px solid #dde3ea;
+}
+.toc li { break-inside: avoid; margin: 0 0 7px; }
+.toc a {
+  display: flex; gap: 12px; align-items: baseline;
+  color: #1d2733; text-decoration: none;
+  padding: 3px 6px; margin-left: -6px;
+  border-radius: 5px;
+}
+.toc a:hover { background: #e9eef4; }
+.toc a:hover .toc-title { color: #0b62d0; }
+.toc-label {
+  /* 固定宽度 —— 标签底色随文字长短变化的话，
+     纵向边界参差，读起来像没对齐。 */
+  flex: 0 0 68px;
+  text-align: center;
+  font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+  color: #5c6773;
+  background: #e4eaf0;
+  padding: 1px 0; border-radius: 4px;
+}
+.toc-title { font-size: 14.5px; line-height: 1.45; }
+
+@media (max-width: 760px) {
+  .toc ol { columns: 1; column-rule: none; }
+  .toc-label { flex: 0 0 62px; }
+}
+
+@media print {
+  .toc { display: none; }
+}
+
+/* 没有单独说明的节点：看起来仍然是图的一部分，但不假装是按钮。
+   光标不变成 pointer —— 让「能不能点」和外观一致。 */
+.arch-node.no-detail { cursor: default; }
+.arch-node.no-detail .arch-box { stroke-dasharray: none; }
+
+</style>
+</head>
+<body>
+<div class="page">
+<header class="page-head">
+  <div>
+    <h1>Android 图形渲染架构</h1>
+    <p class="lead">一次 View 绘制如何穿过两个线程、一个进程边界，变成屏幕上的光。</p>
+    <p class="meta">本课程所有架构图与源码行号都对照本地 AOSP 源码树（android-16.0.0_r1）逐条核对。</p>
+  </div>
+  <div class="toolbar no-print">
+    <button onclick="window.print()">打印 / 导出 PDF</button>
+  </div>
+</header>
+<nav class="toc" aria-label="课程目录">
+  <div class="toc-head">目录</div>
+  <ol>
+    <li><a href="#sec-1"><span class="toc-label">全局</span><span class="toc-title">Android 图形栈：四个层次</span></a></li>
+    <li><a href="#sec-2"><span class="toc-label">链路</span><span class="toc-title">一次绘制到上屏的完整链路</span></a></li>
+    <li><a href="#sec-3"><span class="toc-label">动画</span><span class="toc-title">一帧的生命周期，逐步展开</span></a></li>
+    <li><a href="#sec-4"><span class="toc-label">机制</span><span class="toc-title">Buffer、Surface 与 Fence 怎么串起来</span></a></li>
+    <li><a href="#sec-5"><span class="toc-label">绘制之前</span><span class="toc-title">绘制之前：测量与布局决定了画在哪</span></a></li>
+    <li><a href="#sec-6"><span class="toc-label">录制</span><span class="toc-title">DisplayList：onDraw 记的是命令，不是像素</span></a></li>
+    <li><a href="#sec-7"><span class="toc-label">机制</span><span class="toc-title">BufferQueue 槽位：一个槽位在谁手里</span></a></li>
+    <li><a href="#sec-8"><span class="toc-label">GPU 侧</span><span class="toc-title">同一帧，两种交付方式：EGL 路径与 Vulkan 路径</span></a></li>
+    <li><a href="#sec-9"><span class="toc-title">每一帧从 performDraw 开始</span></a></li>
+    <li><a href="#sec-10"><span class="toc-title">View.draw 的七步，顺序不能改</span></a></li>
+    <li><a href="#sec-11"><span class="toc-title">线程的交接点：syncAndDrawFrame</span></a></li>
+    <li><a href="#sec-12"><span class="toc-title">交出缓冲区时，顺带交出一个承诺</span></a></li>
+    <li><a href="#sec-13"><span class="toc-title">锁存：图层内容的换代瞬间</span></a></li>
+    <li><a href="#sec-14"><span class="toc-title">初学者最常画错的地方</span></a></li>
+    <li><a href="#sec-15"><span class="toc-title">两条容易被忽略的细节</span></a></li>
+    <li><a href="#sec-16"><span class="toc-label">硬件侧</span><span class="toc-title">再往前一步：缓冲区从哪来，光怎么出去</span></a></li>
+    <li><a href="#sec-17"><span class="toc-title">本课引用的全部源码位置</span></a></li>
+  </ol>
+</nav>
+<main>
+<section id="sec-1">
+  <div class="sec-head"><span class="sec-label">全局</span><h2>Android 图形栈：四个层次</h2></div>
+  <p>从 App 的一个 View 到屏幕的光，中间穿过四个层次。点击任意节点看它的详细说明。</p>
+  <p><b>先记住三个进程，一个进程内分两个线程。</b></p>
+  <p><p>App 进程里有 Java 层（View、ViewRootImpl）和 Native 层（hwui、Skia、EGL），它们<b>在同一个进程里</b>，靠共享内存传东西，没有序列化开销。</p><p>RenderThread 也在 App 进程内 —— 它是 App 进程的一个线程，不是独立进程。所以从 View 到 GPU 命令，全都在同一个进程的地址空间里。</p></p>
+  <p><p><b>真正的边界在 SurfaceFlinger。</b> 它是系统服务，独立进程，通过 Binder 收命令，通过共享图形内存拿缓冲区。所以「App 画的像素」要变成「屏幕上的像素」，必须跨过一次进程边界。</p></p>
+  <p><p><b>再往里还有一层硬件边界。</b> SurfaceFlinger 自己也不直接驱动屏幕 —— 它通过 HardwareComposer（HWC）拿到硬件能力，决定哪些图层可以用硬件合成器直接叠加、哪些必须走 GPU 合成。这一层在图的最右侧。</p></p>
+  <p><p>点图上任意节点可以看它详细说明；<b>边的线型是有含义的</b>：实线是同线程函数调用，长虚线是跨线程提交，点划线是 Binder 跨进程，密集短虚线是 Fence 同步信号。把这些线型分清楚，后面看链条才不会把「换线程」和「跨进程」混为一谈。</p></p>
+  <div class="arch-figure">
+    <div class="course-diagram" data-fig="arch-overview"></div>
+    <div class="arch-caption">四个层次用虚线框分开。<b>App 进程</b>里的 Java 层和 Native 层是同一个进程；跨到 SurfaceFlinger 才是真正的进程边界。</div>
+  </div>
+  <div class="callout note">
+    <strong>为什么这张图是全课的地图</strong>
+    <p>后面每一节都是在这张图上放大某一段：第 6 节放大 DisplayList —— UI 线程到底录了什么；第 7 节放大 BufferQueue —— 中间的槽位在谁手里；第 8 节放大 EGL —— 最后交到 GPU 的那一步。</p>
+  </div>
+  <div class="callout note">
+    <strong>图里的 HAL 是什么</strong>
+    <p><code>HAL</code> 是 Hardware Abstraction Layer —— 内核驱动和应用之间的那层接口。Android 里这层接口本身也在演进：<code>HIDL</code>（带接口声明的 RPC 框架）正在被 <code>AIDL</code>（Android Interface Definition Language）取代。<br><br>在 Android 16 里两者并存：Composer HAL 的 <code>2.x</code> 版本是 HIDL（<code>hardware/interfaces/graphics/composer/2.x/IComposer.hal</code>），而 <code>composer3</code> 已经是 AIDL（<code>composer/aidl/.../composer3/IComposer.aidl</code>）。<br><br>图里的 <code>Composer HAL</code> 负责「告诉硬件怎么合成这一帧」—— SurfaceFlinger 把图层列表交给它，它回一份合成方案和 <code>presentFence</code>。<code>presentFence</code> 的含义和前面讲的三类 fence 不同：它保证的是「合成结果已经真正送到屏幕」，而不是「缓冲区可以读了」。</p>
+  </div>
+</section>
+
+<section id="sec-2">
+  <div class="sec-head"><span class="sec-label">链路</span><h2>一次绘制到上屏的完整链路</h2></div>
+  <p>从 <code>performDraw</code> 出发，到像素出现在屏幕上，中间每一步发生在哪个线程、跨了哪条边界，都画在这张图里。</p>
+  <p><b>这一节的图要解决一个具体困惑：</b>「为什么我在 <code>onDraw</code> 里画的圆，不是当场画出来的？」</p>
+  <p><p>答案藏在图的<b>竖列</b>里。三条竖列分别是三个执行上下文：最左是 <b>UI 线程</b>（App 进程），中间是 <b>RenderThread</b>（同一个 App 进程），最右是 <b>SurfaceFlinger</b>（系统服务进程）。看一条边横跨了几条竖列，就知道它跨了哪种边界。</p></p>
+  <p><p><b>主链是这么走的：</b>UI 线程 <code>performDraw()</code> → 录制 DisplayList → <code>syncAndDrawFrame()</code> 交给 RenderThread → RenderThread 执行命令、Skia 画进缓冲区 → <code>queueBuffer</code> 交回 BufferQueue → SurfaceFlinger <code>acquireBuffer</code> 取走 → HWC 决定合成方式 → 上屏。</p></p>
+  <p>渲染线程上也不是一步做完的。<code>syncFrameState()</code> 先调 <code>prepareTree()</code> 把 RenderNode 树走一遍，确定这一帧要画哪些图层；然后 <code>draw()</code> 才去申请缓冲区、真正画；画完还要 <code>finishFrame()</code> 把 GPU 命令提交出去，这一步会带回一个<b>GPU 完成栅栏</b>（hwui 内部叫它 <code>drawResult.presentFence</code>）——它保证的是「GPU 已经画完这一帧」。<b>注意它和 §4 讲的 <code>presentFence</code> 不是同一个东西</b>：hwui 这个最终会随 buffer 一起交给消费者，<b>就是 §4 说的 <code>acquireFence</code></b>（§4 那个 <code>presentFence</code> 是 HWC 产出、表示「已送显」的另一支）。</p>
+  <p><p><b>回到最初的问题</b>：<code>onDraw</code> 在最左那条竖列上，而像素在中间那条竖列上产生。所以 <code>onDraw</code> 返回时，屏幕上什么都还没变。中间那一步的交接由 <code>syncAndDrawFrame()</code> 完成 —— 它是一个<b>同步</b>调用：UI 线程在 <code>DrawFrameTask::postAndWait()</code> 里等（<code>DrawFrameTask.cpp:82</code> <!-- source: frameworks/base/libs/hwui/renderthread/DrawFrameTask.cpp:82 | void DrawFrameTask::postAndWait() -->），由 RenderThread 跑完后唤醒；多数情况下唤醒发生在 <code>prepareTree()</code> 之后、<code>draw()</code> 之前（<code>DrawFrameTask.cpp:125</code> <!-- source: frameworks/base/libs/hwui/renderthread/DrawFrameTask.cpp:125 | if (canUnblockUiThread) -->），只有纹理缓存不足等情形下才等到 draw 结束（<code>DrawFrameTask.cpp:159</code> <!-- source: frameworks/base/libs/hwui/renderthread/DrawFrameTask.cpp:159 | if (!canUnblockUiThread) -->）。</p></p>
+  <p><p>这条链上还有一类边值得特别留意：<b>Fence</b>（密集短虚线）。Fence 不是数据流，是<b>承诺</b> —— 「GPU 已经画完了，你可以读了」。它让流水线的各段可以重叠执行，而不必每一步都等前一步彻底完成。</p></p>
+  <div class="arch-figure">
+    <div class="course-diagram" data-fig="draw-pipeline"></div>
+    <div class="arch-caption">三条竖列分别是三个执行上下文。实线是同线程函数调用，虚线是跨线程提交，点划线是 Binder 跨进程，密集短虚线是 Fence 同步信号。</div>
+  </div>
+  <div class="callout note">
+    <strong>看图的方法</strong>
+    <p>先沿最粗的那条线（主链）从左走到右，再回头看每条边跨了几条竖列 —— 跨得越远，代价越高。Binder 跨进程要做序列化，线程切换要同步，而同一进程内的函数调用几乎不要钱。</p>
+  </div>
+</section>
+
+<section id="sec-3">
+  <div class="sec-head"><span class="sec-label">动画</span><h2>一帧的生命周期，逐步展开</h2></div>
+  <p>点 <b>▶</b> 从头播放，或用 <b>← →</b> 单步前进。每一步对应画面上亮起的一段路径。</p>
+  <p><b>这一节把第 2 节的整条链压缩成<b>一帧</b>，按时间展开。</b></p>
+  <p><p>点播放按钮，从第 1 步开始。图上会依次高亮当前正在发生的部分：先在 UI 线程上完成测量和布局，再录制 DisplayList，然后交给 RenderThread 执行，最后交到 SurfaceFlinger 合成上屏。</p></p>
+  <p><p><b>每一帧都要重新走一遍这条路</b> —— 不管这一帧里有没有内容变化。这就是为什么「为什么什么都没动，GPU 还是满载」是个常见问题：帧在动，只是画面内容没变。</p></p>
+  <p><p>Choreographer 是这一帧的节拍器。它在每个 vsync 到来时回调（<code>Choreographer.java:966</code> <!-- source: frameworks/base/core/java/android/view/Choreographer.java:966 | void doFrame(long frameTimeNanos -->），App 的动画逻辑在这时被调用，绘制请求也在这时被发起（<code>RenderThread.cpp:386</code> <!-- source: frameworks/base/libs/hwui/renderthread/RenderThread.cpp:386 | requestVsync -->）。</p></p>
+  <p><p>而真正把这一帧推进到 GPU 的，是 <code>syncAndDrawFrame()</code>（<code>ThreadedRenderer.java:816</code> <!-- source: frameworks/base/core/java/android/view/ThreadedRenderer.java:816 | int syncResult = syncAndDrawFrame(frameInfo); -->）—— 它发生在 RenderThread 上（<code>RenderThread.cpp:393</code> <!-- source: frameworks/base/libs/hwui/renderthread/RenderThread.cpp:393 | bool RenderThread::threadLoop -->），UI 线程在 <code>postAndWait()</code> 里等它（<code>DrawFrameTask.cpp:82</code> <!-- source: frameworks/base/libs/hwui/renderthread/DrawFrameTask.cpp:82 | void DrawFrameTask::postAndWait() -->）：多数情况下 <code>prepareTree()</code> 完成后就被唤醒，只有纹理缓存不足等情形下要等到 draw 结束（<code>DrawFrameTask.cpp:125</code> <!-- source: frameworks/base/libs/hwui/renderthread/DrawFrameTask.cpp:125 | if (canUnblockUiThread) --> / <code>DrawFrameTask.cpp:159</code> <!-- source: frameworks/base/libs/hwui/renderthread/DrawFrameTask.cpp:159 | if (!canUnblockUiThread) -->）。</p></p>
+  <div class="arch-figure">
+    <div class="course-diagram" data-fig="frame-animation"></div>
+    <div class="arch-caption">十步走完一帧。注意第 4 步：<b>UI 线程在这里就结束了</b>，后面全部发生在渲染线程。</div>
+  </div>
+  <div class="callout note">
+    <strong>动画可以开，但别自动播</strong>
+    <p>这一节默认停在最后一步（完整的一帧），让读者自己从第 1 步播放。自动播放会让人来不及看清每一步在讲什么。</p>
+  </div>
+</section>
+
+<section id="sec-4">
+  <div class="sec-head"><span class="sec-label">机制</span><h2>Buffer、Surface 与 Fence 怎么串起来</h2></div>
+  <p>这三个概念经常被混着讲，其实各管一件事：Surface 是<b>句柄</b>，BufferQueue 是<b>队列</b>，Fence 是<b>承诺</b>。</p>
+  <p><b>三类 Fence 的方向不一样，这是最容易记反的地方。</b></p>
+  <p><ul><li><b>acquireFence —— 向前指</b>。生产者（RenderThread）在 <code>queueBuffer</code> 时把它随 buffer 一起交给消费者。它承诺的是「GPU 已经画完，你可以读了」。消费者拿到 buffer 后 <code>sync_wait</code> 等它触发再读像素。</li><li><b>releaseFence —— 向后指</b>。消费者 <code>releaseBuffer</code> 时回传给生产者。它承诺的是「我读完了，这块内存你可以复用了」。生产者在下次 <code>dequeueBuffer</code> 前 <code>sync_wait</code> 等它。</li><li><b>presentFence —— 也指回生产者</b>。HWC 在 <code>presentDisplay</code> 之后拿到它，表示「这一帧已经被显示端取走了」。SurfaceFlinger 把它当作图层的 releaseFence 回传给 App 进程，生产者因此知道这块 buffer 可以复用了。源码依据：<code>HWC2.cpp:421</code> <!-- source: frameworks/native/services/surfaceflinger/DisplayHardware/HWC2.cpp:421 | Error Display::present(sp<Fence>* outPresentFence) --> 产出、<code>Display.cpp:427</code> <!-- source: frameworks/native/services/surfaceflinger/CompositionEngine/src/Display.cpp:427 | fences.presentFence = hwc.getPresentFence( --> 取回、<code>Output.cpp:1687</code> <!-- source: frameworks/native/services/surfaceflinger/CompositionEngine/src/Output.cpp:1687 | layer->setReleaseFence(frame.presentFence); --> <code>layer-&gt;setReleaseFence(frame.presentFence)</code>。</li></ul></p>
+  <div class="arch-figure">
+    <div class="course-diagram" data-fig="buffer-surface-fence"></div>
+    <div class="arch-caption">生产者和消费者拿到的是同一个 BufferQueue 的两个句柄。Fence 走的是内核对象，通过文件描述符跨进程传递。Android 15/16 上，App 侧的 BLASTBufferQueue 把缓冲区交付和事务绑在一起。</div>
+  </div>
+  <div class="callout note">
+    <strong>记法</strong>
+    <p>Fence 的方向和它保护的对象<b>相反</b>。acquireFence 说「可以读」，所以它指向读者；releaseFence 说「可以复用」，所以它指回生产者。谁是「等待方」，fence 就指向谁。</p>
+  </div>
+  <div class="callout note">
+    <strong>Android 15/16 上，消费缓冲区这条路已经换了</strong>
+    <p>很多教程画的是「<code>Layer</code> 直接 <code>acquireBuffer</code>」，这条路径在 Android 15/16 上已经不是唯一的走法。现在 <code>SurfaceControl</code> 会创建一个叫 <code>BLASTBufferQueue</code>（源码在 <code>frameworks/native/libs/gui/</code>，<strong>在 App 侧</strong>，不在 SurfaceFlinger 里），由它来托管这对缓冲区的一端。<br><br>它做的事是把「缓冲区交付」和 <code>SurfaceComposer</code> 的<strong>事务（Transaction）</strong>绑在一起：这一帧在事务里被提交，缓冲区才交出去；事务被提交时回调回来，带着 <code>presentFence</code>。换句话说，帧的调度不再是独立于合成的另一套机制，而是被合成的节奏直接带着走。<br><br>所以画 BufferQueue 的图时，消费侧那条要标上 BLAST —— 它不是多了一个无关紧要的类，而是<strong>缓冲区的交付时机改了</strong>。</p>
+  </div>
+</section>
+
+<section id="sec-5">
+  <div class="sec-head"><span class="sec-label">绘制之前</span><h2>绘制之前：测量与布局决定了画在哪</h2></div>
+  <p>这一课讲的是「绘制」。但在 <code>onDraw</code> 被调用之前，还有两个阶段必须先跑完 —— 它们决定了这个 View <b>有多大</b>、<b>画在哪</b>。</p>
+  <p><b>把「画什么」和「画多大」分开，是 View 系统的基本设计。</b></p>
+  <p><p><code>onMeasure</code> 回答<b>多大</b>：父容器给出一个 MeasureSpec（可用空间 + 期望模式），View 算出自己的 <code>measuredWidth</code> / <code>measuredHeight</code>（<code>View.java:28484</code> <!-- source: frameworks/base/core/java/android/view/View.java:28484 | protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec -->）。</p></p>
+  <p><p><code>onLayout</code> 回答<b>在哪</b>：父容器根据测量结果给每个子 View 设定位置和尺寸（<code>View.java:25719</code> <!-- source: frameworks/base/core/java/android/view/View.java:25719 | protected void onLayout(boolean changed, int left, int top, int right, int bottom -->）。</p></p>
+  <p><p>这两个阶段由 <code>ViewRootImpl</code> 驱动：<code>performMeasure()</code>（<code>ViewRootImpl.java:4992</code> <!-- source: frameworks/base/core/java/android/view/ViewRootImpl.java:4992 | private void performMeasure(int childWidthMeasureSpec -->）调根 View 的 <code>measure()</code>，<code>performLayout()</code>（<code>ViewRootImpl.java:5058</code> <!-- source: frameworks/base/core/java/android/view/ViewRootImpl.java:5058 | private void performLayout(WindowManager.LayoutParams lp -->）调 <code>layout()</code>。</p></p>
+  <p><b>为什么这一节值得单独讲：</b></p>
+  <p><p><b>测量布局是 CPU 工作，绘制才是 GPU 工作。</b> 前两步在 UI 线程上跑,决定了「这一帧画什么、画在哪」；第三步（<code>performDraw</code>）才开始录制绘制命令。<b>如果测量或布局需要重跑（<code>requestLayout</code>），整条链就要重来一遍。</b></p></p>
+  <p><p>所以「为什么我只是改了一个颜色，却整棵树都在重测」—— 答案是颜色变化只需要重录 DisplayList（<code>invalidate</code>），而尺寸变化需要重新测量和布局（<code>requestLayout</code>），代价大得多。</p></p>
+  <p><p>更实际的差别在滑动列表里：滑动时只有绘制在每帧重跑，测量和布局只在内容尺寸变化时才重跑。</p></p>
+  <div class="pseudo">
+    <header><span>伪代码 · 测量</span><span>frameworks/base/core/java/android/view/ViewRootImpl.java:4992</span></header>
+<pre><code>// ViewRootImpl.performMeasure() —— UI 线程
+private void performMeasure(int childWidthMeasureSpec, int childHeightMeasureSpec) {
+    if (mView == null) return;
+    mView.measure(childWidthMeasureSpec, childHeightMeasureSpec);
+    mMeasuredWidth  = mView.getMeasuredWidth();
+    mMeasuredHeight = mView.getMeasuredHeight();
+}</code></pre>
+  </div>
+  <div class="pseudo">
+    <header><span>伪代码 · 布局</span><span>frameworks/base/core/java/android/view/ViewRootImpl.java:5058</span></header>
+<pre><code>// ViewRootImpl.performLayout() —— UI 线程
+private void performLayout(WindowManager.LayoutParams lp, ...) {
+    mInLayout = true;
+    final View host = mView;
+    host.layout(0, 0, host.getMeasuredWidth(), host.getMeasuredHeight());
+    mInLayout = false;
+}</code></pre>
+  </div>
+  <div class="callout note">
+    <strong>invalidate 和 requestLayout 的区别</strong>
+    <p><code>invalidate()</code>：内容变了 → 重新录制 DisplayList → 重新绘制。<br><code>requestLayout()</code>：尺寸变了 → 重新测量 + 重新布局 + 重新绘制。<br>后者代价大得多 —— 这是 Android 性能优化里最基本的一条。</p>
+  </div>
+</section>
+
+<section id="sec-6">
+  <div class="sec-head"><span class="sec-label">录制</span><h2>DisplayList：onDraw 记的是命令，不是像素</h2></div>
+  <p>前面说了 View.draw 会走到 onDraw，但没回答关键的一问：<b>onDraw 里画的东西，什么时候真正变成像素？</b></p>
+  <p><b>答案是：不在 onDraw 里。</b> onDraw 发生在<b>录制</b>阶段，它做的事是把「要画什么」记下来，而不是真的画。</p>
+  <p><p>Android 14 之后，hwui 用 RenderNode + DisplayList 重构了绘制。每个 View 对应一个 RenderNode，节点里存着一份 DisplayList —— 一串「画圆」「画文字」「裁剪到某个矩形」这样的绘制命令。</p><p>录制在 <code>ThreadedRenderer.updateViewTreeDisplayList()</code> 里完成（<code>ThreadedRenderer.java:689</code> <!-- source: frameworks/base/core/java/android/view/ThreadedRenderer.java:689 | private void updateViewTreeDisplayList(View view) { -->）：遍历 View 树，对每个需要重绘的 View 调 <code>updateDisplayListIfDirty()</code>（<code>View.java:23875</code> <!-- source: frameworks/base/core/java/android/view/View.java:23875 | updateDisplayListIfDirty -->），然后 <code>beginRecording()</code>（<code>View.java:23908</code> <!-- source: frameworks/base/core/java/android/view/View.java:23908 | beginRecording -->）开录、<code>View.draw(canvas)</code>、<code>endRecording()</code>（<code>View.java:23947</code> <!-- source: frameworks/base/core/java/android/view/View.java:23947 | endRecording -->）收尾。</p></p>
+  <p><p>你的 <code>onDraw(Canvas)</code> 就在 <code>View.draw(canvas)</code> 里面被调到。此刻那个 <code>Canvas</code> 不是屏幕的画布，而是一个<b>记录器</b> —— 它把 <code>drawCircle</code>、<code>drawText</code> 这些调用收集起来，变成 DisplayList 里的命令。</p></p>
+  <p><p>所以：<b>onDraw 里画圆的那一行代码，执行时没有产生任何像素。</b> 它只是往命令列表里追加了一条「在 (x,y) 处画一个半径 r 的圆」。真正把它变成像素的是后面的 RenderThread。</p></p>
+  <div class="arch-figure">
+    <div class="course-diagram" data-fig="seq-record-vs-execute"></div>
+    <div class="arch-caption">同一帧分成两段：UI 线程先把绘制动作记成命令（DisplayList），RenderThread 再把命令执行成像素。onDraw 在前一段被调用，画出的像素在后一段才产生。</div>
+  </div>
+  <div class="pseudo">
+    <header><span>伪代码 · 录制 DisplayList</span><span>frameworks/base/core/java/android/view/ThreadedRenderer.java:689</span></header>
+<pre><code>// ThreadedRenderer.updateViewTreeDisplayList() —— 在 UI 线程上执行
+private void updateViewTreeDisplayList(View view) {
+    view.mPrivateFlags |= View.PFLAG_DRAWN;
+    view.mRecreateDisplayList = (view.mPrivateFlags &amp; View.PFLAG_INVALIDATED)
+            == View.PFLAG_INVALIDATED;
+    view.mPrivateFlags &amp;= ~View.PFLAG_INVALIDATED;
+    view.updateDisplayListIfDirty();   // ← 这一步里 onDraw 被调用
+    view.mRecreateDisplayList = false;
+}
+
+// 整棵树的入口在 updateRootDisplayList()：
+//   updateViewTreeDisplayList(view)   ← 先把树录一遍
+//   canvas.drawRenderNode(view.updateDisplayListIfDirty())
+//   ... 然后把根 RenderNode 画进根 RecordingCanvas
+// 录完的 DisplayList 存在每个 View 的 RenderNode 里，此刻还没有像素。</code></pre>
+  </div>
+  <div class="pseudo">
+    <header><span>伪代码 · 一次录制的边界</span><span>frameworks/base/core/java/android/view/View.java:23908</span></header>
+<pre><code>// View.updateDisplayListIfDirty()
+void updateDisplayListIfDirty() {
+    if (!isDirty()) return;
+    renderNode.beginRecording();   // ← 开始录
+    draw(this);                   // ← onDraw 在这里面被调用
+    renderNode.endRecording();     // ← 录完，命令已成列表
+}</code></pre>
+  </div>
+  <div class="callout note">
+    <strong>ThreadedRenderer 是个门面</strong>
+    <p>它有 RenderThread，但 <code>updateRootDisplayList()</code> <b>不在</b> RenderThread 上跑 —— 它在调用者（UI 线程）上跑。ThreadedRenderer 只是把「录制」和「执行」两件事分开的方法命名，读源码时别被类名骗了。</p>
+  </div>
+</section>
+
+<section id="sec-7">
+  <div class="sec-head"><span class="sec-label">机制</span><h2>BufferQueue 槽位：一个槽位在谁手里</h2></div>
+  <p>「三缓冲」这个说法流传很广，但它把两件事混在了一起：<b>槽位池有多少</b>，和<b>同时有几个在用</b>。</p>
+  <p><b>槽位池默认是 64，不是 3。</b> <code>NUM_BUFFER_SLOTS = 64</code>（<code>BufferQueueDefs.h:25</code> <!-- source: frameworks/native/libs/ui/include/ui/BufferQueueDefs.h:25 | static constexpr int NUM_BUFFER_SLOTS = 64; -->）是默认的槽位总数 —— 消费者能用 <code>setMaxBufferCount</code> 调小它，但调大会失败。<b>有一个例外</b>：开了 <code>wb_unlimited_slots</code> flag 之后，槽位表变成 <code>std::vector</code>，生产者可以通过 <code>extendSlotCount</code> 动态扩（<code>IGraphicBufferProducer.h:76</code> <!-- source: frameworks/native/libs/gui/include/gui/IGraphicBufferProducer.h:76 | Its default is 64 (NUM_BUFFER_SLOTS). It can be adjusted by -->）。所以「64 是硬上限」只在默认配置下成立。</p>
+  <p><p><b>同时活跃的数量是算出来的，不是写死的。</b> 公式在 <code>BufferQueueCore.cpp:264</code> <!-- source: frameworks/native/libs/gui/BufferQueueCore.cpp:264 | int maxBufferCount = mMaxAcquiredBufferCount + mMaxDequeuedBufferCount + -->：<code>maxAcquired + maxDequeued + (asyncMode || dequeueBufferCannotBlock ? 1 : 0)</code>。两个默认值都是 1（<code>BufferQueueCore.cpp:124</code> <!-- source: frameworks/native/libs/gui/BufferQueueCore.cpp:124 | mMaxAcquiredBufferCount(1) -->、<code>BufferQueueCore.cpp:125</code> <!-- source: frameworks/native/libs/gui/BufferQueueCore.cpp:125 | mMaxDequeuedBufferCount(1) -->），异步模式再加 1 —— 默认配置下正好是 <b>3</b>。这个 3 的含义是：一个被消费者持有（acquired）、一个正在被生产者画（dequeued）、一个为异步模式预留。<b>它是默认配置的结果，不是常数。</b></p></p>
+  <p><p><b>一个槽位在四种互斥状态间流转。</b> FREE（空闲，归 BufferQueue）→ <code>dequeueBuffer</code>（<code>BufferQueueProducer.cpp:473</code> <!-- source: frameworks/native/libs/gui/BufferQueueProducer.cpp:473 | status_t BufferQueueProducer::dequeueBuffer(int* outSlot -->）→ DEQUEUED（生产者持有，在画）→ <code>queueBuffer</code>（<code>BufferQueueProducer.cpp:981</code> <!-- source: frameworks/native/libs/gui/BufferQueueProducer.cpp:981 | status_t BufferQueueProducer::queueBuffer(int slot -->）→ QUEUED（画完待合成）→ <code>acquireBuffer</code>（<code>BufferQueueConsumer.cpp:85</code> <!-- source: frameworks/native/libs/gui/BufferQueueConsumer.cpp:85 | status_t BufferQueueConsumer::acquireBuffer -->）→ ACQUIRED（消费者持有，在合成）→ <code>releaseBuffer</code>（<code>BufferQueueConsumer.cpp:482</code> <!-- source: frameworks/native/libs/gui/BufferQueueConsumer.cpp:482 | status_t BufferQueueConsumer::releaseBuffer -->）→ FREE。生产者画到一半放弃则走 <code>cancelBuffer</code>（<code>BufferQueueProducer.cpp:1264</code> <!-- source: frameworks/native/libs/gui/BufferQueueProducer.cpp:1264 | status_t BufferQueueProducer::cancelBuffer(int slot -->）直接回 FREE。</p></p>
+  <p><p>状态定义不是五个枚举值，而是 <code>BufferState</code> 里的<b>三个计数器加一个布尔标志</b>（<code>BufferSlot.h:35</code> <!-- source: frameworks/native/libs/gui/include/gui/BufferSlot.h:35 | struct BufferState -->）：<code>mDequeueCount</code>、<code>mQueueCount</code>、<code>mAcquireCount</code>、<code>mShared</code>。判定规则在源码注释里画成了一张表（<code>BufferSlot.h:50</code> <!-- source: frameworks/native/libs/gui/include/gui/BufferSlot.h:50 | A buffer can be in one of five states -->）。</p></p>
+  <p><p><b>SHARED 不是第五个互斥状态</b> —— 它是叠加在前四个之上的标志。共享缓冲模式下，槽位可以「既是 SHARED 又是 DEQUEUED」，也可以被反复 dequeue / queue / acquire。这是这张图最容易被误读的地方。</p></p>
+  <p><p>另外一条容易漏的边：<b>QUEUED → FREE</b>。异步模式下如果新一帧到来，一个还没被消费者取走的旧槽位会被直接回收。</p></p>
+  <p><p><b>谁在调 dequeueBuffer？</b> 生产者侧的入口在 <code>BufferQueueProducer</code>，但 hwui 这一层还隔了一层：<code>ReliableSurface</code> 调 <code>ANativeWindow_dequeueBuffer</code>（<code>ReliableSurface.cpp:101</code> <!-- source: frameworks/base/libs/hwui/renderthread/ReliableSurface.cpp:101 | ANativeWindow_dequeueBuffer(mWindow -->）拿缓冲区，并给 dequeue 装了一个 interceptor —— 万一 App 崩了没归还，这里能兜住。这是为了「生产者崩溃不留悬挂缓冲区」设计的。</p></p>
+  <div class="arch-figure">
+    <div class="course-diagram" data-fig="state-buffer-slot"></div>
+    <div class="arch-caption">一个槽位初始是 FREE，在四种状态之间流转。SHARED 不是第五种状态，而是叠加在任一状态之上的标志（顶部斜纹旗标）—— 也就是说 BufferSlot.h 用的是「三个计数器 + 一个共享标志」的组合，不是五个互斥的枚举。</div>
+  </div>
+  <div class="pseudo">
+    <header><span>伪代码 · 活跃槽位数量怎么算出来的</span><span>frameworks/native/libs/gui/BufferQueueCore.cpp:255</span></header>
+<pre><code>// BufferQueueCore::getMaxBufferCountLocked()
+int getMaxBufferCountLocked() const {
+    int maxBufferCount = mMaxAcquiredBufferCount    // 默认 1
+                      + mMaxDequeuedBufferCount    // 默认 1
+                      + ((mAsyncMode || mDequeueBufferCannotBlock) ? 1 : 0);
+    maxBufferCount = std::min(mMaxBufferCount, maxBufferCount);
+    return maxBufferCount;   // 默认配置下 = 3
+}</code></pre>
+  </div>
+  <div class="callout warn">
+    <strong>别把「三缓冲」当常数讲</strong>
+    <p>池子上限是 64，活跃数默认 3。两个数都不是写死的：<code>mMaxAcquiredBufferCount</code> 和 <code>mMaxDequeuedBufferCount</code> 可以被配置改掉，异步模式开关也会影响结果。讲「三缓冲」而不讲它是怎么来的，读者记住的是一个会在别的设备上失效的结论。</p>
+  </div>
+</section>
+
+<section id="sec-8">
+  <div class="sec-head"><span class="sec-label">GPU 侧</span><h2>同一帧，两种交付方式：EGL 路径与 Vulkan 路径</h2></div>
+  <p>画完一帧之后，<b>谁</b>把缓冲区交给 BufferQueue？答案是两条路径不同的 —— 而这个差别在 App 源码里长得完全不一样。</p>
+  <p><b>EGL 路径：App 根本碰不到 queueBuffer。</b></p>
+  <p><p>调用链是：<code>CanvasContext::makeCurrent()</code>（<code>CanvasContext.cpp:369</code> <!-- source: frameworks/base/libs/hwui/renderthread/CanvasContext.cpp:369 | bool CanvasContext::makeCurrent -->）绑定上下文 → Skia 把 DisplayList 翻译成 GLES 绘制调用 → <code>CanvasContext::swapBuffers()</code>（<code>CanvasContext.cpp:703</code> <!-- source: frameworks/base/libs/hwui/renderthread/CanvasContext.cpp:703 | bool didSwap = mRenderPipeline->swapBuffers -->）→ <code>EglManager::swapBuffers()</code>（<code>EglManager.cpp:621</code> <!-- source: frameworks/base/libs/hwui/renderthread/EglManager.cpp:621 | bool EglManager::swapBuffers -->）→ <code>eglSwapBuffersWithDamageKHR</code>。</p></p>
+  <p><p>到这里，<b>App 的代码就结束了</b>。<code>queueBuffer</code> 是 EGL 驱动在 <code>eglSwapBuffers</code> 内部调用的 —— 你在 App 源码里搜 <code>queueBuffer</code> 根本搜不到这次调用。</p></p>
+  <p><b>Vulkan 路径：App 显式交付。</b></p>
+  <p><p>调用链是：<code>VulkanManager::dequeueNextBuffer()</code>（<code>VulkanManager.cpp:619</code> <!-- source: frameworks/base/libs/hwui/renderthread/VulkanManager.cpp:619 | Frame VulkanManager::dequeueNextBuffer(VulkanSurface* surface) -->）→ <code>VulkanSurface::dequeueNativeBuffer()</code> 显式调 <code>mNativeWindow->dequeueBuffer</code>（VulkanSurface.cpp:409）→ 提交绘制 → <code>VulkanManager::swapBuffers()</code>（<code>VulkanManager.cpp:802</code> <!-- source: frameworks/base/libs/hwui/renderthread/VulkanManager.cpp:802 | void VulkanManager::swapBuffers(VulkanSurface* surfa -->）→ <code>VulkanSurface::presentCurrentBuffer()</code> → <b><code>mNativeWindow->queueBuffer(...)</code></b>（VulkanSurface.cpp:520）。</p></p>
+  <p><p>App 侧明确地调了 queueBuffer，而且自己决定传哪个 fence（VulkanSurface.cpp:519：<code>int queuedFd = (semaphoreFd != -1) ? semaphoreFd : currentBuffer.dequeue_fence.release();</code>）。</p></p>
+  <p><p><b>所以「读源码找 queueBuffer」的答案是分裂的</b>：EGL 路径下你在 App 源码里找不到它；Vulkan 路径下它就在 <code>VulkanSurface.cpp:520</code> 这一行。这不是谁写得好不好的问题，是两条路径的分工不同。</p></p>
+  <div class="arch-figure">
+    <div class="course-diagram" data-fig="compare-egl-vulkan"></div>
+    <div class="arch-caption">两条路径都从 RenderThread 出发，但只有「Skia 把命令翻译成 GLES / Vulkan 命令」这一步是共用的。前面不同：EGL 由 makeCurrent 隐式绑定上下文，Vulkan 由 App 显式 dequeueBuffer；后面也不同：EGL 由驱动内部完成 queueBuffer，Vulkan 由 App 显式调用并自己传入 fence。</div>
+  </div>
+  <div class="callout note">
+    <strong>fence 的责任也跟着变</strong>
+    <p>EGL 路径下 fence 由驱动在正确时机交给 BufferQueue；Vulkan 路径下 App 自己传。好处是同步时机完全可控，代价是传错就显示撕裂或永久等待。</p>
+  </div>
+  <div class="callout note">
+    <strong>DisplayList 本身没变</strong>
+    <p>两条路径共享同一份 DisplayList。区别只在 Skia 把它翻译成 GLES 命令还是 Vulkan 命令 —— 录制阶段完全一样。</p>
+  </div>
+</section>
+
+<!-- source: frameworks/base/core/java/android/view/ViewRootImpl.java:5458 | private boolean performDraw( -->
+
+<section id="sec-9">
+  <div class="sec-head"><span class="sec-label">源码锚点</span><h2>每一帧从 performDraw 开始</h2></div>
+  <p>绘制入口在 <code>ViewRootImpl.performDraw()</code>。它先判断屏幕是否关闭、视图是否存在，
+     然后才进入真正的绘制流程。</p>
+
+  <div class="pseudo">
+    <header><span>伪代码 · performDraw 的骨架</span><span>ViewRootImpl.java:5458</span></header>
+<pre><code>private boolean performDraw(SurfaceSyncGroup group) {
+    if (屏幕关闭 &amp;&amp; !需要重绘) return false;   // 省掉整帧
+    if (mView == null)             return false;   // 没有视图
+
+    final boolean fullRedrawNeeded = mFullRedrawNeeded || group != null;
+    mFullRedrawNeeded = false;
+    mIsDrawing = true;
+
+    // ── 三次遍历，注意顺序 ──
+    performMeasure(...);     // 量尺寸：子 → 父
+    performLayout(...);      // 定位置：父 → 子
+    // draw 阶段在下面
+
+    // ── 把这一帧交给渲染线程 ──
+    if (mRenderThread != null &amp;&amp; ...) {
+        mAttachInfo.mThreadedRenderer.drawFrame();   // 跨线程
+    } else {
+        // 软件绘制路径（不常见）
+    }
+    return true;
+}</code></pre>
+  </div>
+
+  <p class="src-ref">📄 <a href="file:///F:/AOSP/frameworks/base/core/java/android/view/ViewRootImpl.java" title="frameworks/base/core/java/android/view/ViewRootImpl.java:5458">ViewRootImpl.java</a> <code>ViewRootImpl.java:5458</code></p>
+</section>
+
+<!-- source: frameworks/base/core/java/android/view/View.java:25066 | public void draw(@NonNull Canvas canvas) -->
+
+<section id="sec-10">
+  <div class="sec-head"><span class="sec-label">源码锚点</span><h2>View.draw 的七步，顺序不能改</h2></div>
+  <p>AOSP 源码里的注释直接列出了绘制遍历的七个步骤。这份顺序是硬约束：
+     父节点的背景必须先画，否则会被子节点盖住。</p>
+
+  <div class="pseudo">
+    <header><span>伪代码 · View.draw 的七步</span><span>View.java:25066</span></header>
+<pre><code>public void draw(Canvas canvas) {
+    // 1. 画背景        ← 父节点先画，子节点才不会被盖住
+    drawBackground(canvas);
+
+    // 2. 保存图层（为淡出边缘做准备，通常跳过）
+    // 5. 恢复图层
+
+    // 3. 画内容        ← 这里调 onDraw(canvas)
+    onDraw(canvas);
+
+    // 4. 画子节点      ← ViewGroup 覆写 dispatchDraw
+    dispatchDraw(canvas);
+
+    // 6. 画装饰（滚动条）
+    // 7. 画焦点高亮
+}</code></pre>
+  </div>
+
+  <div class="callout key">
+    <div class="callout-title">关键澄清</div>
+    <p><code>onDraw</code> 运行在 <b>UI 线程</b>。硬件加速下它不画像素，
+       只是把绘制动作记进 <code>DisplayList</code>。真正调用 GPU 的是另一个线程。</p>
+  </div>
+
+  <p class="src-ref">📄 <a href="file:///F:/AOSP/frameworks/base/core/java/android/view/View.java" title="frameworks/base/core/java/android/view/View.java:25066">View.java</a> <code>View.java:25066</code></p>
+</section>
+
+<!-- source: frameworks/base/libs/hwui/renderthread/RenderProxy.cpp:181 | int RenderProxy::syncAndDrawFrame() -->
+
+<section id="sec-11">
+  <div class="sec-head"><span class="sec-label">源码锚点</span><h2>线程的交接点：syncAndDrawFrame</h2></div>
+  <p>UI 线程在这里把控制权交给渲染线程。注意这是<b>线程切换</b>，不是 Binder IPC ——
+     两个线程在同一个 App 进程里。</p>
+
+  <div class="pseudo">
+    <header><span>伪代码 · 从 UI 线程到渲染线程</span><span>RenderProxy.cpp:181</span></header>
+<pre><code>// ── UI 线程调用 ──
+int RenderProxy::syncAndDrawFrame() {
+    return mDrawFrameTask.drawFrame();   // 把任务投递给 RenderThread
+}
+
+// ── RenderThread 上执行 ──
+bool RenderThread::threadLoop() {
+    // 循环消费任务队列
+    for (;;) {
+        // 取一个任务执行
+        mRenderThreadTaskQueue;   // DrawFrameTask 在这里被 run()
+    }
+}
+
+// DrawFrameTask 执行时：
+//   1. CanvasContext::prepareTree()  遍历 RenderNode 树
+//   2. 建立 GPU 上下文（makeCurrent）
+//   3. 遍历 RenderNode，调用各节点的绘制
+//   4. flushAndSubmit()  提交给 GPU
+//   5. dequeueBuffer / queueBuffer  交还缓冲区</code></pre>
+  </div>
+
+  <p class="src-ref">📄 <a href="file:///F:/AOSP/frameworks/base/libs/hwui/renderthread/RenderProxy.cpp" title="frameworks/base/libs/hwui/renderthread/RenderProxy.cpp:181">RenderProxy.cpp</a> <code>RenderProxy.cpp:181</code></p>
+</section>
+
+<!-- source: frameworks/native/libs/gui/BufferQueueProducer.cpp:981 | status_t BufferQueueProducer::queueBuffer(int slot -->
+
+<section id="sec-12">
+  <div class="sec-head"><span class="sec-label">源码锚点</span><h2>交出缓冲区时，顺带交出一个承诺</h2></div>
+  <p><code>queueBuffer</code> 把画好的缓冲区交回队列，同时附上一个 Fence ——
+     它承诺「GPU 什么时候画完」。消费者拿到这个承诺，才知道什么时候可以安全地读像素。</p>
+
+  <div class="pseudo">
+    <header><span>伪代码 · 生产与消费的两端</span><span>BufferQueueProducer.cpp:981</span></header>
+<pre><code>// ── 生产者（App 渲染线程）──
+status_t BufferQueueProducer::dequeueBuffer(int* outSlot, sp&lt;Fence&gt;* outFence, ...) {
+    // 找一个可写的空槽位
+    // outFence: 这个槽位之前的工作完成了吗？
+    *outFence = 之前遗留的 fence;
+    return NO_ERROR;
+}
+
+status_t BufferQueueProducer::queueBuffer(int slot, const sp&lt;Fence&gt;&amp; fence, ...) {
+    // fence = 「GPU 什么时候画完这个 buffer」的承诺
+    mCore->mQueue.push_back(BufferItem(slot, fence, ...));
+    mCore->mBufferHasBeenQueued = true;
+    // 唤醒消费者
+    return NO_ERROR;
+}
+
+// ── 消费者（SurfaceFlinger）──
+status_t BufferQueueConsumer::acquireBuffer(BufferItem* outBuffer, ...) {
+    // 等 producer 的 fence 触发
+    // → 确认像素已经写完，才敢拿去合成
+    return NO_ERROR;
+}</code></pre>
+  </div>
+
+  <p class="src-ref">📄 <a href="file:///F:/AOSP/frameworks/native/libs/gui/BufferQueueProducer.cpp" title="frameworks/native/libs/gui/BufferQueueProducer.cpp:981">BufferQueueProducer.cpp</a> <code>BufferQueueProducer.cpp:981</code></p>
+  <p class="src-ref">📄 <a href="file:///F:/AOSP/frameworks/native/libs/gui/BufferQueueConsumer.cpp" title="frameworks/native/libs/gui/BufferQueueConsumer.cpp:85">BufferQueueConsumer.cpp</a> <code>BufferQueueConsumer.cpp:85</code></p>
+</section>
+
+<!-- source: frameworks/native/services/surfaceflinger/Layer.cpp:1471 | bool Layer::latchBufferImpl( -->
+
+<section id="sec-13">
+  <div class="sec-head"><span class="sec-label">源码锚点</span><h2>锁存：图层内容的换代瞬间</h2></div>
+  <p>新缓冲区到达后，<code>latchBufferImpl</code> 把它锁存为该图层的当前内容。
+     「锁存」是电子学术语 —— 数据进来就固定住，直到下次更新。</p>
+
+  <div class="pseudo">
+    <header><span>伪代码 · 一帧的合成</span><span>Layer.cpp:1471</span></header>
+<pre><code>// SurfaceFlinger 合成进程内
+bool Layer::latchBufferImpl(bool&amp; recomputeVisibleRegions, nsecs_t latchTime, ...) {
+    // 取出生产者交来的 buffer 和 fence
+    // 等 fence 触发 → GPU 确认画完了
+    // 把 buffer 锁存为 mBuffer[mState]（当前显示内容）
+    // 更新可见区域
+    return true;
+}
+
+// 每帧的合成主流程
+void Display::beginFrame() {
+    // FrontEnd 提供图层快照
+    // 遍历图层，决定每一层怎么合成
+}
+
+FrameFences Display::presentFrame() {
+    // 把合成请求交给 HWC
+    // 拿回 release fence，通知生产者「这个 buffer 可以还了」
+    return frameFences;
+}</code></pre>
+  </div>
+
+  <p class="src-ref">📄 <a href="file:///F:/AOSP/frameworks/native/services/surfaceflinger/Layer.cpp" title="frameworks/native/services/surfaceflinger/Layer.cpp:1471">Layer.cpp</a> <code>Layer.cpp:1471</code></p>
+</section>
+
+<section id="sec-14">
+  <div class="sec-head"><span class="sec-label">易错点</span><h2>初学者最常画错的地方</h2></div>
+  <div class="grid cols-2">
+    <div class="card">
+      <div class="card-title">① 把 onDraw 画在 RenderThread 上</div>
+      <p>onDraw 在 <b>UI 线程</b>执行。渲染线程消费的是已经记录好的 DisplayList，
+         不会再调 onDraw。画成「RenderThread → onDraw」是常见错误。</p>
+    </div>
+    <div class="card">
+      <div class="card-title">② 把线程切换画成 IPC</div>
+      <p>UI 线程 ↔ RenderThread 是<b>同进程内的线程切换</b>。
+         只有到 SurfaceFlinger 才是真正的 Binder 跨进程调用。</p>
+    </div>
+    <div class="card">
+      <div class="card-title">③ 忘了 Fence 的作用</div>
+      <p>没有 Fence，SurfaceFlinger 可能读到 GPU 还没画完的像素 ——
+         表现为撕裂、花屏。Fence 是「什么时候能读」的保证。</p>
+    </div>
+    <div class="card">
+      <div class="card-title">④ 把 Surface 和 SurfaceControl 混为一谈</div>
+      <p>Surface 是<b>数据面</b>（传像素）；SurfaceControl 是<b>控制面</b>
+         （位置、透明度、z 值）。两者是不同对象。</p>
+    </div>
+    <div class="card">
+      <div class="card-title">⑤ 只画一种 Fence</div>
+      <p>实际有三种：<b>acquireFence</b>（生产者→消费者）、
+         <b>releaseFence</b>（消费者→生产者，且是 per-layer 粒度）、
+         <b>presentFence</b>（HWC→生产者，SF 把它当图层的 releaseFence 回传）。</p>
+    </div>
+    <div class="card">
+      <div class="card-title">⑥ 把 Fence 箭头画反</div>
+      <p>Fence 的方向和它保护的对象<b>相反</b>。acquireFence 由生产者产生、
+         消费者等待；画成指向生产者就反了。三类里只有 acquireFence 是<b>向前</b>的，
+         releaseFence 和 presentFence 都指<b>回</b>生产者。</p>
+    </div>
+    <div class="card">
+      <div class="card-title">⑦ 把 SF 和 HWC 当成一回事</div>
+      <p>官方说法：SurfaceFlinger 是 <b>compositor</b>（合成者），
+         HWC 是 <b>composer</b>（硬件合成者）。SF 问 HWC 怎么合，HWC 回标记。</p>
+    </div>
+    <div class="card">
+      <div class="card-title">⑧ 把 EGL 和 Vulkan 画成对称两条</div>
+      <p>Vulkan <b>显式</b> dequeue/present buffer；EGL <b>隐式</b>，
+         由 <code>eglSwapBuffersWithDamageKHR</code> 一把梭。</p>
+    </div>
+  </div>
+</section>
+
+<section id="sec-15">
+  <div class="sec-head"><span class="sec-label">补充</span><h2>两条容易被忽略的细节</h2></div>
+
+  <div class="card">
+    <div class="card-title">UI 线程不会被 GPU 拖住</div>
+    <p>渲染线程真正开始画之前，会先调 <code>unblockUiThread()</code> 把 UI 线程解锁 ——
+       UI 线程与 GPU 是<b>并行</b>的，不是串行等待。
+       很多教程画成「UI 线程等 GPU 画完」，这是错的。</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title">RenderThread 有自己的 VSync 源</div>
+    <p>RenderThread 不是被 UI 线程的 Choreographer 驱动的。它有自己的
+       <code>requestVsync()</code> 和帧回调调度，与 UI 线程的 Choreographer
+       是两套独立的节奏。</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title">版本提醒</div>
+    <p>Android 16 把整个 hwui 栈搬到了
+       <code>frameworks/base/libs/hwui/renderthread/</code> ——
+       老教程里的 <code>frameworks/native/libs/gui/RenderThread.cpp</code>
+       在这个版本<b>已经不存在</b>。本课程所有行号都对照本地
+       Android 16.0.0_r1 源码树验证过。</p>
+  </div>
+</section>
+
+<section id="sec-16">
+  <div class="sec-head"><span class="sec-label">硬件侧</span><h2>再往前一步：缓冲区从哪来，光怎么出去</h2></div>
+  <p>课程前面讲的都是「像素怎么被画出来」。还有两个问题没答：<b>缓冲区这块内存从哪来？</b>，以及<b>合成好的画面怎么变成屏幕上的光？</b></p>
+  <p><b>Gralloc：图形内存分配器。</b></p>
+  <p><p>App 画的每一帧都要一块内存。这里有个陷阱：<b>普通的 malloc 不能用来分配图形缓冲区</b>。</p><p>图形缓冲区有一堆特殊要求：物理内存连续或按 tile 排布、特定的像素格式（可能是压缩的）、能被 GPU 直接寻址、跨进程共享时还要能映射到别的进程的地址空间。所以 Android 用 <code>Gralloc</code> 这套 HAL 来分配 —— <code>GraphicBufferAllocator</code> 是 AOSP 里的实现，底下换成厂商的 Gralloc 驱动（<code>GraphicBufferAllocator.cpp:116</code> <!-- source: frameworks/native/libs/ui/GraphicBufferAllocator.cpp:116 | auto GraphicBufferAllocator::allocate(const AllocationRequest& request -->）。</p></p>
+  <p><p><b>关键点：AOSP 只定义接口，行为不能假设。</b> 具体的内存布局、支持的格式、有没有零拷贝，都取决于厂商实现。</p></p>
+  <p><b>DRM/KMS、DPU、Panel：从合成好的画面到光。</b></p>
+  <p><p>SurfaceFlinger 通过 HardwareComposer 拿到合成结果后，这一帧就要送出去了。这一段的链路是厂商实现，AOSP 里没有通用代码，但<b>各层的职责是清楚的</b>：</p></p>
+  <p><ul><li><b>Composer HAL</b>（AOSP 侧有 <code>ComposerHal</code>，厂商实现）：决定每个图层怎么处理 —— 直接交给显示硬件叠加，还是回退到 GPU 合成。</li><li><b>DRM/KMS</b>（Linux 内核的显示子系统，厂商实现）：把显示控制器抽象成统一的「设置模式」「配置页翻转」接口。</li><li><b>DPU</b>（SoC 里的显示处理单元，厂商硬件）：真正做图层叠加的硬件。硬件合成比 GPU 合成省电得多 —— 这是移动设备续航的关键。</li><li><b>Panel</b>（物理屏幕）：最终的光电输出。</li></ul></p>
+  <p><p><b>为什么这一层要单独讲：</b>因为它决定了「合成策略」这个概念存在 —— HWC 返回「这个图层我处理不了」时，SurfaceFlinger 就要把它拉回 GPU 合成，功耗立刻上去。这也是为什么「图层数量」和「图层类型」会直接影响性能。</p></p>
+  <p><p>反过来，App 侧的优化也有明确方向：<b>尽量让图层能被硬件合成</b>（比如不要频繁改变 alpha、不要每帧更新纹理），比优化自己的绘制代码更有效。</p></p>
+  <div class="callout note">
+    <strong>哪些能查，哪些查不了</strong>
+    <p>Gralloc 的<b>接口</b>在 AOSP 里（<code>GraphicBufferAllocator</code>），<b>行为</b>在厂商驱动里；DRM/KMS 是 Linux 内核代码，不在 AOSP 树内；DPU 和 Panel 是纯硬件。<br>所以这一节能讲清<b>职责和边界</b>，讲不清具体行为 —— 这不是没查，是确实没有可查的代码。</p>
+  </div>
+  <div class="callout warn">
+    <strong>别把「硬件合成」当成一定发生</strong>
+    <p>硬件合成是<b>条件成立时</b>才用的优化路径，HWC 能力不足时会回退到 GPU 合成，功耗上升。做性能分析时要看实际走的哪条路，不能默认硬件合成一直在生效。</p>
+  </div>
+</section>
+
+<section id="sec-17" class="sources">
+    <div class="sec-head"><span class="sec-label">源码</span><h2>本课引用的全部源码位置</h2></div>
+    <table>
+      <thead><tr><th>文件</th><th>行号</th><th>内容</th></tr></thead>
+      <tbody>
+        <tr><td><code>frameworks/base/core/java/android/view/ViewRootImpl.java</code></td>
+            <td class="num">5458</td><td>performDraw — 每帧绘制入口</td></tr>
+        <tr><td><code>frameworks/base/core/java/android/view/ViewRootImpl.java</code></td>
+            <td class="num">4992</td><td>performMeasure — 测量</td></tr>
+        <tr><td><code>frameworks/base/core/java/android/view/ViewRootImpl.java</code></td>
+            <td class="num">5058</td><td>performLayout — 布局</td></tr>
+        <tr><td><code>frameworks/base/core/java/android/view/View.java</code></td>
+            <td class="num">25066</td><td>View.draw — 绘制七步</td></tr>
+        <tr><td><code>frameworks/base/core/java/android/view/View.java</code></td>
+            <td class="num">22508</td><td>View.onDraw — 内容绘制</td></tr>
+        <tr><td><code>frameworks/base/libs/hwui/renderthread/RenderProxy.cpp</code></td>
+            <td class="num">181</td><td>syncAndDrawFrame — 线程交接点</td></tr>
+        <tr><td><code>frameworks/base/libs/hwui/renderthread/RenderThread.cpp</code></td>
+            <td class="num">393</td><td>threadLoop — 渲染线程主循环</td></tr>
+        <tr><td><code>frameworks/base/libs/hwui/renderthread/CanvasContext.cpp</code></td>
+            <td class="num">436</td><td>prepareTree — 准备 GPU 命令</td></tr>
+        <tr><td><code>frameworks/base/libs/hwui/renderthread/DrawFrameTask.cpp</code></td>
+            <td class="num">44</td><td>DrawFrameTask — 渲染线程绘制任务</td></tr>
+        <tr><td><code>frameworks/native/libs/gui/BufferQueueProducer.cpp</code></td>
+            <td class="num">473</td><td>dequeueBuffer — 申请缓冲区</td></tr>
+        <tr><td><code>frameworks/native/libs/gui/BufferQueueProducer.cpp</code></td>
+            <td class="num">981</td><td>queueBuffer — 交出缓冲区 + Fence</td></tr>
+        <tr><td><code>frameworks/native/libs/gui/BufferQueueConsumer.cpp</code></td>
+            <td class="num">85</td><td>acquireBuffer — 消费者取缓冲</td></tr>
+        <tr><td><code>frameworks/native/services/surfaceflinger/Layer.cpp</code></td>
+            <td class="num">1471</td><td>latchBufferImpl — 锁存图层内容</td></tr>
+        <tr><td><code>frameworks/native/services/surfaceflinger/CompositionEngine/src/Display.cpp</code></td>
+            <td class="num">236</td><td>Display::beginFrame — 开始合成</td></tr>
+        <tr><td><code>frameworks/native/services/surfaceflinger/CompositionEngine/src/Display.cpp</code></td>
+            <td class="num">405</td><td>Display::presentFrame — 提交合成</td></tr>
+        <tr><td><code>frameworks/native/services/surfaceflinger/FrontEnd/readme.md</code></td>
+            <td class="num">—</td><td>SurfaceFlinger FrontEnd 官方架构说明</td></tr>
+        <tr><td><code>frameworks/native/services/surfaceflinger/DisplayHardware/HWC2.cpp</code></td>
+            <td class="num">421</td><td>Display::present — HWC 从 Composer HAL 取回 presentFence</td></tr>
+        <tr><td><code>frameworks/native/services/surfaceflinger/CompositionEngine/src/Display.cpp</code></td>
+            <td class="num">427</td><td>fences.presentFence = hwc.getPresentFence — SF 取回 presentFence</td></tr>
+        <tr><td><code>frameworks/native/services/surfaceflinger/CompositionEngine/src/Output.cpp</code></td>
+            <td class="num">1687</td><td>layer-&gt;setReleaseFence(frame.presentFence) — presentFence 回传给生产者</td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+<footer class="page-foot">
+  <span>由 Course Deck 生成</span>
+</footer>
+</div>
+
+<!-- 图数据 -->
+<script type="application/json" id="course-figures">
+[{"id": "arch-overview", "title": "Android 图形栈整体架构", "width": 1180, "height": 812, "lanes": [["① App 进程 · Java 层（UI 线程）    → 从左往右", 12, 24, 1156, 168], ["② App 进程 · Native 层（渲染线程）   ← 从右往左（承接上一行末端）", 12, 224, 1156, 168], ["③ 系统服务与合成（SurfaceFlinger 进程）  → 从左往右", 12, 424, 1156, 168], ["④ 驱动与硬件                        ← 从右往左（承接上一行末端）", 12, 624, 1156, 168]], "nodes": [{"id": "view", "x": 34, "y": 96, "w": 140, "h": 56, "title": "View 树", "sub": "UI 线程", "kind": "call"}, {"id": "vroot", "x": 214, "y": 96, "w": 150, "h": 56, "title": "ViewRootImpl", "sub": "窗口根", "kind": "call"}, {"id": "choreo", "x": 404, "y": 96, "w": 160, "h": 56, "title": "Choreographer", "sub": "VSync 驱动", "kind": "call"}, {"id": "reccanvas", "x": 604, "y": 96, "w": 180, "h": 56, "title": "RecordingCanvas", "sub": "记录命令", "kind": "buffer"}, {"id": "dl", "x": 824, "y": 96, "w": 170, "h": 56, "title": "DisplayList", "sub": "命令清单", "kind": "buffer"}, {"id": "hwui", "x": 34, "y": 296, "w": 150, "h": 56, "title": "HWUI", "sub": "libs/hwui", "kind": "call"}, {"id": "rnode", "x": 944, "y": 296, "w": 150, "h": 56, "title": "RenderNode", "sub": "显示树", "kind": "call"}, {"id": "rthread", "x": 744, "y": 296, "w": 180, "h": 56, "title": "RenderThread", "sub": "渲染线程", "kind": "thread"}, {"id": "ctx", "x": 564, "y": 296, "w": 160, "h": 56, "title": "CanvasContext", "sub": "GPU 上下文", "kind": "call"}, {"id": "skia", "x": 384, "y": 296, "w": 160, "h": 56, "title": "Skia", "sub": "GPU Backend", "kind": "gpu"}, {"id": "sf", "x": 34, "y": 496, "w": 170, "h": 56, "title": "SurfaceFlinger", "sub": "合成进程", "kind": "remote"}, {"id": "compeng", "x": 404, "y": 496, "w": 180, "h": 56, "title": "CompositionEngine", "sub": "合成策略", "kind": "remote"}, {"id": "hwc", "x": 624, "y": 496, "w": 170, "h": 56, "title": "HWC", "sub": "硬件合成", "kind": "hal"}, {"id": "composer", "x": 824, "y": 496, "w": 180, "h": 56, "title": "Composer HAL", "sub": "AIDL/HIDL", "kind": "hal"}, {"id": "bqueue", "x": 204, "y": 296, "w": 160, "h": 56, "title": "BufferQueue", "sub": "在 App 侧创建", "kind": "buffer"}, {"id": "gralloc", "x": 34, "y": 696, "w": 150, "h": 56, "title": "Gralloc", "sub": "内存分配", "kind": "hal"}, {"id": "drm", "x": 214, "y": 696, "w": 150, "h": 56, "title": "DRM/KMS", "sub": "内核显示", "kind": "hw"}, {"id": "dpu", "x": 824, "y": 696, "w": 150, "h": 56, "title": "DPU", "sub": "显示合成器", "kind": "hw"}, {"id": "panel", "x": 424, "y": 696, "w": 150, "h": 56, "title": "Panel", "sub": "屏幕", "kind": "hw"}], "edges": [{"from": "view", "to": "vroot", "kind": "call", "label": "挂载到窗口"}, {"from": "vroot", "to": "choreo", "kind": "call", "label": "注册帧回调", "stepNo": 1, "labelPos": "below"}, {"from": "choreo", "to": "reccanvas", "kind": "call", "label": "开始一帧", "stepNo": 2, "labelPos": "below"}, {"from": "reccanvas", "to": "dl", "kind": "buffer", "label": "记录命令", "stepNo": 3, "labelPos": "below"}, {"from": "dl", "to": "rnode", "kind": "async", "label": "跨线程提交", "stepNo": 4, "labelPos": "below"}, {"from": "rnode", "to": "rthread", "kind": "async", "label": "投递绘制任务", "stepNo": 5, "labelPos": "below"}, {"from": "rthread", "to": "ctx", "kind": "call", "label": "执行绘制", "stepNo": 6}, {"from": "ctx", "to": "skia", "kind": "call", "label": "发出 GPU 指令", "stepNo": 7}, {"from": "skia", "to": "bqueue", "kind": "buffer", "label": "入队缓冲区", "stepNo": 8}, {"from": "bqueue", "to": "sf", "kind": "binder", "label": "Binder 通知", "stepNo": 9, "labelPos": "below"}, {"from": "sf", "to": "compeng", "kind": "call", "label": "取图层快照", "stepNo": 10, "labelPos": "below"}, {"from": "compeng", "to": "hwc", "kind": "call", "label": "选择合成方式", "stepNo": 11, "labelPos": "below"}, {"from": "hwc", "to": "composer", "kind": "hal", "label": "下发展示参数", "stepNo": 12, "labelPos": "below"}, {"from": "composer", "to": "dpu", "kind": "hal", "label": "硬件合成", "stepNo": 13}, {"from": "dpu", "to": "panel", "kind": "hal", "label": "扫描输出至屏", "stepNo": 14}, {"from": "hwui", "to": "rnode", "kind": "call", "label": "构建显示树"}, {"from": "gralloc", "to": "bqueue", "kind": "hal", "label": "分配缓冲"}, {"from": "drm", "to": "dpu", "kind": "hal", "label": "配置显示"}], "details": {"view": {"title": "View 树", "sub": "app 源码 · onDraw 在 UI 线程", "fields": [["是什么", "App 进程里的视图树。TextView、ImageView 都是它的节点。"], ["在绘制里的角色", "只提供「画什么」的信息，不负责真正画出像素。"], ["关键点", "onDraw 运行在 UI 线程，做的是「记录绘制命令」，不是画像素。"], ["源码", "frameworks/base/core/java/android/view/View.java"]]}, "vroot": {"title": "ViewRootImpl", "sub": "ViewRootImpl.java:5458", "fields": [["是什么", "一个窗口的根。App 进程里唯一知道「窗口画在屏幕哪里」的对象。"], ["为什么存在", "View 树内部的 View 互相看不到屏幕，必须有外部角色协调。"], ["一帧的动作", "measure → layout → draw（performDraw）。"], ["源码", "frameworks/base/core/java/android/view/ViewRootImpl.java"]]}, "choreo": {"title": "Choreographer", "sub": "VSync 驱动的帧调度", "fields": [["是什么", "按 VSync 信号安排每一帧的回调。"], ["为什么存在", "把动画和绘制对齐到屏幕刷新节奏，避免撕裂和错帧。"], ["和 RenderThread 的关系", "Choreographer 在 UI 线程，RenderThread 在另一个线程，两者不共用回调。"], ["容易误解", "RenderThread 内部也有一套 Choreographer，用于驱动 GPU 侧同步。"], ["源码", "frameworks/base/core/java/android/view/Choreographer.java"]]}, "reccanvas": {"title": "RecordingCanvas", "sub": "硬件加速下的记录画布", "fields": [["是什么", "HardwareCanvas 的实现，把绘制动作记进 DisplayList。"], ["为什么存在", "把「记录」和「执行」分离：UI 线程只花几微秒记录，GPU 工作推迟到渲染线程。"], ["关键点", "它不调用 GPU，不产生像素。"], ["源码", "frameworks/base/graphics/java/android/graphics/RecordingCanvas.java"]]}, "dl": {"title": "DisplayList", "sub": "绘制命令清单", "fields": [["是什么", "一串「画什么、画在哪、用什么画笔」的命令。"], ["为什么存在", "命令与像素分离，才能把 GPU 工作推迟到 RenderThread。"], ["交给谁", "RenderProxy.syncAndDrawFrame() 把它交给 RenderThread。"], ["源码", "frameworks/base/libs/hwui/renderthread/RenderProxy.cpp:181"]]}, "hwui": {"title": "HWUI", "sub": "libs/hwui · Hardware UI", "fields": [["是什么", "Android 的硬件加速 UI 框架。"], ["包含什么", "RenderNode（显示树）、DisplayList（命令）、RenderThread（执行）。"], ["为什么存在", "把 UI 绘制搬到 GPU，同时让 UI 线程不被阻塞。"], ["源码", "frameworks/base/libs/hwui/"]]}, "rnode": {"title": "RenderNode", "sub": "显示树节点", "fields": [["是什么", "每个 View 对应一个 RenderNode，记录它的绘制属性和 DisplayList。"], ["为什么存在", "支持 RenderNode 级别的属性动画（位移/缩放/透明度）而不必重绘内容。"], ["和 View 的关系", "View 是 Java 侧的对象，RenderNode 是 native 侧的绘制产物。"], ["源码", "frameworks/base/libs/hwui/RenderNode.h"]]}, "rthread": {"title": "RenderThread", "sub": "RenderThread.cpp:393", "fields": [["是什么", "App 进程内的专用渲染线程，消费 DisplayList 并调用 GPU。"], ["为什么存在", "GPU context 是线程私有的；绘制优先级又低于 UI 线程，挪到独立线程 UI 才不卡。"], ["关键澄清", "它不调用 onDraw。onDraw 早已在 UI 线程执行完毕，这里消费的是结果。"], ["源码", "frameworks/base/libs/hwui/renderthread/RenderThread.cpp:393"]]}, "ctx": {"title": "CanvasContext", "sub": "CanvasContext.cpp:436", "fields": [["是什么", "渲染线程侧对 GPU 上下文和显示树的封装。"], ["prepareTree", "把 RenderNode 树遍历一遍，生成可提交给 GPU 的命令序列。"], ["边界", "这里才真正触碰 GPU——UI 线程全程不接触。"], ["源码", "frameworks/base/libs/hwui/renderthread/CanvasContext.cpp:436"]]}, "skia": {"title": "Skia", "sub": "external/skia · GPU Backend", "fields": [["是什么", "Android 的 2D/3D 图形库，负责把绘制命令翻译成 GPU 指令。"], ["为什么存在", "跨平台的成熟图形栈，Android 选了它而不是自己写。"], ["Backend", "Android 16 用的是 Vulkan 或 OpenGL（GLES）后端，由系统属性决定。"], ["源码", "external/skia/src/core/SkCanvas.cpp"]]}, "sf": {"title": "SurfaceFlinger", "sub": "system_server 之外的独立进程", "fields": [["是什么", "系统合成服务。Android 16 里它有新的 FrontEnd/ 后端分层。"], ["为什么独立成进程", "合成必须稳定，不能被 App 崩溃带崩。"], ["FrontEnd", "维护图层树和事务，每帧给合成引擎提供一份「快照」。"], ["源码", "frameworks/native/services/surfaceflinger/FrontEnd/readme.md"]]}, "compeng": {"title": "CompositionEngine", "sub": "合成策略", "fields": [["是什么", "决定每个图层怎么合成、输出到哪、缩放多少。"], ["输入", "FrontEnd 提供的图层快照。"], ["输出", "给 HWC 的合成指令列表。"], ["源码", "frameworks/native/services/surfaceflinger/CompositionEngine/src/Display.cpp:236"]]}, "hwc": {"title": "HWC", "sub": "Hardware Composer", "fields": [["是什么", "硬件合成器 HAL，决定哪些图层能由硬件直接叠加。"], ["为什么存在", "GPU 合成所有图层很贵，硬件合成器能省下 GPU 带宽和功耗。"], ["失败模式", "能力不足时回退到 GPU 合成，功耗上升。"], ["源码", "hardware/interfaces/graphics/composer/"]]}, "composer": {"title": "Composer HAL", "sub": "AIDL / HIDL 接口", "fields": [["是什么", "系统到显示驱动的标准接口。"], ["为什么存在", "让 SurfaceFlinger 不必了解具体芯片的显示子系统。"], ["接口演进", "Android 14 起从 HIDL 迁到 AIDL。"], ["源码", "hardware/interfaces/graphics/composer/aidl/"]]}, "bqueue": {"title": "BufferQueue", "sub": "缓冲区队列", "fields": [["是什么", "生产者和消费者之间的缓冲区队列，是跨进程传像素的载体。"], ["住在哪", "<b>队列对象本身在 App 进程创建</b>（<code>createBufferQueue</code> 同时造出 producer、consumer 和 core，core 留在创建方进程里）。SurfaceFlinger 拿到的是<b>消费者句柄</b>，通过 Binder 传过去 —— 所以图上这条边标的是「Binder 通知」。"], ["生产者", "App 的渲染线程（queueBuffer）。"], ["消费者", "SurfaceFlinger（acquireBuffer）。"], ["槽位", "固定数量的 buffer 循环使用，用 Fence 标记每个槽位是否还在被使用。"], ["源码", "frameworks/native/libs/gui/BufferQueueProducer.cpp:981"]]}, "gralloc": {"title": "Gralloc", "sub": "图形内存分配器", "fields": [["是什么", "分配图形缓冲区的 HAL。"], ["为什么存在", "图形内存有特殊要求（对齐、tiling、压缩格式），普通 malloc 不能满足。"], ["厂商实现", "AOSP 只定义接口，具体实现是厂商的，不能假设行为。"], ["源码", "hardware/interfaces/graphics/allocator/"]]}, "drm": {"title": "DRM / KMS", "sub": "内核显示子系统", "fields": [["是什么", "Linux 的显示子系统，内核态的显示控制器驱动框架。"], ["为什么存在", "把显示控制器抽象成统一的模式设置和页翻转接口。"], ["边界", "内核代码，厂商实现。"], ["源码", "kernel/common/DRM/"]]}, "dpu": {"title": "DPU", "sub": "显示处理单元", "fields": [["是什么", "SoC 里的显示合成硬件单元。"], ["为什么存在", "专门做图层叠加，比让 GPU 做省电。"], ["边界", "这是厂商硬件，不在 AOSP 里。"], ["注意", "能说清它在链路里的位置，但具体寄存器行为查不了 AOSP。"]]}, "panel": {"title": "Panel", "sub": "物理屏幕", "fields": [["是什么", "实际显示面板。"], ["为什么存在", "最终的光电输出设备。"], ["边界", "硬件，AOSP 里只有抽象接口。"]]}}}, {"id": "buffer-surface-fence", "title": "Buffer、Surface 与 Fence 的关系", "width": 1180, "height": 760, "lanes": [["① App 进程 · 生产者一侧（RenderThread）", 12, 36, 1156, 236], ["② 内核与驱动（fence fd 跨进程传递）", 12, 296, 1156, 150], ["③ SurfaceFlinger 进程 · 消费者一侧", 12, 470, 1156, 270]], "nodes": [{"id": "app", "x": 34, "y": 92, "w": 165, "h": 56, "title": "RenderThread", "sub": "生产者线程", "kind": "thread"}, {"id": "surfP", "x": 224, "y": 92, "w": 175, "h": 56, "title": "Surface", "sub": "producer 端句柄", "kind": "call"}, {"id": "bqP", "x": 424, "y": 92, "w": 160, "h": 56, "title": "Producer", "sub": "dequeue / queue", "kind": "buffer"}, {"id": "slots", "x": 424, "y": 184, "w": 160, "h": 56, "title": "Slot 池", "sub": "池上限 64，默认活跃 3", "kind": "buffer"}, {"id": "acqFence", "x": 644, "y": 92, "w": 185, "h": 56, "title": "acquireFence", "sub": "生产者交付给消费者", "kind": "fence_acquire"}, {"id": "waitC", "x": 860, "y": 330, "w": 190, "h": 56, "title": "sync_wait", "sub": "消费者等可读", "kind": "gpu"}, {"id": "fdR", "x": 424, "y": 330, "w": 160, "h": 56, "title": "releaseFence", "sub": "消费者回传给生产者", "kind": "fence_release"}, {"id": "waitP", "x": 224, "y": 330, "w": 175, "h": 56, "title": "sync_wait", "sub": "生产者等可复用", "kind": "gpu"}, {"id": "bqC", "x": 224, "y": 526, "w": 175, "h": 56, "title": "Consumer", "sub": "acquire / release", "kind": "buffer"}, {"id": "blast", "x": 860, "y": 184, "w": 200, "h": 56, "title": "BLASTBufferQueue", "sub": "由 App 侧 SurfaceControl 创建", "kind": "call"}, {"id": "sf", "x": 644, "y": 526, "w": 185, "h": 56, "title": "SurfaceFlinger", "sub": "合成者 compositor", "kind": "remote"}, {"id": "layer", "x": 854, "y": 526, "w": 175, "h": 56, "title": "Layer", "sub": "图层状态", "kind": "remote"}, {"id": "latch", "x": 854, "y": 618, "w": 175, "h": 56, "title": "latchBufferImpl", "sub": "Layer.cpp:1471", "kind": "call"}, {"id": "comp", "x": 644, "y": 618, "w": 185, "h": 56, "title": "CompositionEngine", "sub": "合成策略", "kind": "remote"}, {"id": "hwc", "x": 424, "y": 618, "w": 160, "h": 56, "title": "HWC", "sub": "composer 硬件合成", "kind": "hal"}, {"id": "present", "x": 224, "y": 618, "w": 175, "h": 56, "title": "presentFence", "sub": "HWC 产出，兼作图层 releaseFence", "kind": "fence_present"}, {"id": "out", "x": 34, "y": 618, "w": 165, "h": 56, "title": "屏幕", "sub": "扫描输出", "kind": "hw"}, {"id": "legend3", "x": 34, "y": 180, "w": 330, "h": 56, "title": "三类 Fence", "sub": "三类，方向各不相同", "kind": "call"}], "edges": [{"from": "app", "to": "surfP", "kind": "call", "label": "持有"}, {"from": "surfP", "to": "bqP", "kind": "buffer", "label": "生产端"}, {"from": "bqP", "to": "slots", "kind": "call", "label": "取槽位"}, {"from": "bqP", "to": "acqFence", "kind": "fence", "label": "queueBuffer 时附带"}, {"from": "waitC", "to": "bqC", "kind": "fence", "label": "acquireBuffer 后才可读"}, {"from": "blast", "to": "sf", "kind": "buffer", "label": "缓冲区 + 事务交给合成"}, {"from": "sf", "to": "layer", "kind": "call", "label": "更新图层"}, {"from": "layer", "to": "latch", "kind": "call", "label": "锁存"}, {"from": "latch", "to": "comp", "kind": "call", "label": "提供像素图层"}, {"from": "comp", "to": "hwc", "kind": "call", "label": "询问合成方式"}, {"from": "hwc", "to": "present", "kind": "fence", "label": "产出 presentFence"}, {"from": "bqC", "to": "fdR", "kind": "fence", "label": "releaseBuffer 时回传"}, {"from": "fdR", "to": "waitP", "kind": "call", "label": "等待触发"}, {"from": "waitP", "to": "bqP", "kind": "fence", "label": "才能复用这块内存"}, {"from": "bqP", "to": "bqC", "kind": "call", "label": "同一个 BufferQueue"}, {"from": "fdR", "to": "legend3", "kind": "fence", "label": "向后：消费者 → 生产者"}, {"from": "acqFence", "to": "waitC", "kind": "fence", "label": "fd 跨进程 → 等触发"}, {"from": "present", "to": "bqP", "kind": "fence", "label": "图层 releaseFence → 生产者可复用"}, {"from": "present", "to": "legend3", "kind": "fence", "label": "HWC → 生产者（兼 releaseFence）"}, {"from": "hwc", "to": "out", "kind": "hal", "label": "presentDisplay 送显", "viaY": 596}], "details": {"surfP": {"title": "Surface（producer 端）", "sub": "两端各有一个句柄，同一个队列", "fields": [["是什么", "对 BufferQueue 的封装。App 拿到 producer 端，SurfaceFlinger 拿到 consumer 端。"], ["别和 SurfaceControl 混", "Surface 是数据面（传像素）；SurfaceControl 是控制面（位置、透明度、z 值）。"], ["源码", "frameworks/native/libs/gui/Surface.cpp"]]}, "bqP": {"title": "BufferQueueProducer", "sub": "生产者一侧", "fields": [["dequeueBuffer", "要一个可写的空槽位，同时返回这个槽位遗留的 Fence（之前的工作完成了吗）。"], ["queueBuffer", "交还画好的缓冲区，并附上 acquireFence —— 承诺「GPU 什么时候画完」。"], ["为什么是队列", "生产与消费速度不匹配，队列吸收这个差；槽位固定，显存不会无限增长。"], ["源码", "frameworks/native/libs/gui/BufferQueueProducer.cpp:473, 981"]]}, "bqC": {"title": "BufferQueueConsumer", "sub": "消费者一侧", "fields": [["acquireBuffer", "取缓冲区之前必须等 producer 的 Fence 触发。"], ["releaseBuffer", "交还缓冲区时给出 releaseFence —— 承诺「我读完了，你可以再用」。"], ["源码", "frameworks/native/libs/gui/BufferQueueConsumer.cpp:85, 482"]]}, "blast": {"title": "BLASTBufferQueue", "sub": "App 侧的事务化交付路径", "fields": [["是什么", "<code>BLASTBufferQueue</code> 在 <code>frameworks/native/libs/gui/</code> —— <strong>App 侧</strong>，不是 SurfaceFlinger 里。它由 <code>SurfaceControl</code> 创建，托管这对缓冲区的一端。"], ["它改变了什么", "把「缓冲区交付」和 <code>SurfaceComposer</code> 的<strong>事务</strong>绑在一起：这一帧随事务提交才交出去，事务提交时回调回来，带着 <code>presentFence</code>。帧的调度从此被合成的节奏直接带着走。"], ["常见误解", "它<strong>不是</strong>「SurfaceFlinger 侧的消费者」—— 它的消费者类是 <code>BLASTBufferItemConsumer</code>，继承自 <code>BufferItemConsumer</code>，不是 <code>BufferQueueConsumer</code>。"], ["源码", "frameworks/native/libs/gui/include/gui/BLASTBufferQueue.h:97（类定义）<br>frameworks/native/libs/gui/include/gui/BLASTBufferQueue.h:47（消费者基类）<br>frameworks/native/libs/gui/SurfaceControl.cpp:144（创建点）"]]}, "latch": {"title": "latchBufferImpl", "sub": "Layer.cpp:1471", "fields": [["做什么", "把新到的缓冲区锁存为图层当前内容。"], ["为什么叫锁存", "latch 是电子学的锁存器：数据进来就固定住，直到下次更新。"], ["前置条件", "必须等 acquireFence 触发，确认 GPU 写完了。"], ["源码链接", "frameworks/native/services/surfaceflinger/Layer.cpp:1471"]]}, "hwc": {"title": "HWC", "sub": "硬件合成者 composer", "fields": [["和 SF 的分工", "官方说法：SurfaceFlinger 是 compositor（合成者），HWC 是 composer（硬件合成者）。"], ["交互方式", "SF 问 HWC 每个图层用 DEVICE 还是 CLIENT 合成，HWC 回标记。"], ["产出两类 fence", "presentFence（整帧）和 per-layer 的 releaseFence。"], ["源码", "frameworks/native/services/surfaceflinger/DisplayHardware/HWComposer.cpp:611, 621, 632"]]}, "acqFence": {"title": "acquireFence", "sub": "生产者 → 消费者", "fields": [["是什么", "生产者（RenderThread）在 queueBuffer 时随 buffer 一起交给消费者的信号。"], ["为什么存在", "GPU 是异步的。生产者交出 buffer 时 GPU 可能还没画完，acquireFence 承诺「等它触发后再读」。"], ["方向", "向前：生产者 → 消费者。消费者拿到 buffer 后 sync_wait 等它。"], ["关键点", "它和它保护的对象方向相反 —— fence 指的是「可以开始读」的时刻。"]]}, "present": {"title": "presentFence", "sub": "HWC → 生产者", "fields": [["是什么", "HWC 在 presentDisplay 之后拿到的 fence，表示「这一帧已经被显示端取走了」。"], ["为什么存在", "App 进程还在用上一帧的 buffer 画下一帧时，显示端已经把旧的那块取走了。presentFence 告诉生产者可以复用。"], ["方向", "从 HWC 出发，最终回到 App 进程的生产者 —— 它被当作图层的 releaseFence 使用。"], ["源码", "<code>HWC2.cpp:421</code> <!-- source: frameworks/native/services/surfaceflinger/DisplayHardware/HWC2.cpp:421 | Error Display::present(sp<Fence>* outPresentFence) --> 产出；<code>Display.cpp:427</code> <!-- source: frameworks/native/services/surfaceflinger/CompositionEngine/src/Display.cpp:427 | fences.presentFence = hwc.getPresentFence( --> 取回；<code>Output.cpp:1687</code> <!-- source: frameworks/native/services/surfaceflinger/CompositionEngine/src/Output.cpp:1687 | layer->setReleaseFence(frame.presentFence); -->"]]}, "fdR": {"title": "releaseFence", "sub": "消费者 → 生产者", "fields": [["是什么", "消费者 releaseBuffer 时回传给生产者的信号。"], ["为什么存在", "消费者还在读这块内存时，生产者不能复用它。"], ["方向", "向后：消费者 → 生产者。生产者在 dequeueBuffer 前 sync_wait 等它。"], ["关键点", "releaseFence 与 acquireFence 方向相反 —— 一个说「可以读」，一个说「可以复用」。"]]}, "waitC": {"title": "sync_wait（消费者侧）", "sub": "等 acquireFence", "fields": [["作用", "消费者在 acquireBuffer 之后，等 acquireFence 触发才读像素。"], ["阻塞在哪", "<b>不在 RenderThread 上</b> —— 这个节点在消费者侧，真正等的是 SurfaceFlinger。而且 SF 不是阻塞着等：<code>Layer::latchBufferImpl</code> 每次检查 <code>fenceHasSignaled()</code>，没触发就 <code>return false</code> 稍后重试（<code>Layer.cpp:1484</code> <!-- source: frameworks/native/services/surfaceflinger/Layer.cpp:1484 | if (!fenceHasSignaled()) -->）。会阻塞等 releaseFence 的是<b>生产者</b>侧：App 的 RenderThread 在 <code>dequeueBuffer</code> 时等上一帧的 releaseFence。"]]}, "waitP": {"title": "sync_wait（生产者侧）", "sub": "等 releaseFence", "fields": [["作用", "生产者在 dequeueBuffer 之前，等 releaseFence 触发才复用这块 buffer。"], ["为什么不等 acquireFence", "这块 buffer 是上一次循环用的。当时挡住生产者的是消费者那边的 releaseFence。"]]}}, "caption": "生产者和消费者拿到的是同一个 BufferQueue 的两个句柄。Fence 走的是内核对象，通过文件描述符跨进程传递。Android 15/16 上，App 侧的 BLASTBufferQueue 把缓冲区交付和事务绑在一起。"}, {"id": "compare-egl-vulkan", "type": "compare", "title": "同一帧的两种交付方式：EGL 路径 vs Vulkan 路径", "caption": "两条路径都从 RenderThread 出发，但只有「Skia 把命令翻译成 GLES / Vulkan 命令」这一步是共用的。前面不同：EGL 由 makeCurrent 隐式绑定上下文，Vulkan 由 App 显式 dequeueBuffer；后面也不同：EGL 由驱动内部完成 queueBuffer，Vulkan 由 App 显式调用并自己传入 fence。", "width": 1180, "height": 500, "branches": [{"id": "egl", "x": 40, "w": 530, "title": "EGL / OpenGL ES 路径", "sub": "系统默认", "color": "#0b62d0", "nodes": [{"id": "e1", "x": 70, "y": 104, "w": 470, "h": 60, "title": "CanvasContext::makeCurrent", "sub": "绑定 EGL 上下文", "kind": "call"}, {"id": "e2", "x": 70, "y": 196, "w": 470, "h": 60, "title": "Skia 录制绘制命令", "sub": "GLES 后端提交", "kind": "gpu"}, {"id": "e3", "x": 70, "y": 288, "w": 470, "h": 60, "title": "EglManager::swapBuffers", "sub": "eglSwapBuffersWithDamageKHR", "kind": "call"}, {"id": "e4", "x": 70, "y": 380, "w": 470, "h": 60, "title": "EGL 驱动内部 queueBuffer", "sub": "App 不直接调用", "kind": "buffer"}], "edges": [{"from": "e1", "to": "e2", "kind": "call"}, {"from": "e2", "to": "e3", "kind": "call"}, {"from": "e3", "to": "e4", "kind": "buffer"}]}, {"id": "vk", "x": 610, "w": 530, "title": "Vulkan 路径", "sub": "显式控制", "color": "#6b3fa0", "nodes": [{"id": "v1", "x": 640, "y": 104, "w": 470, "h": 60, "title": "VulkanSurface::dequeueNativeBuffer", "sub": "App 显式 dequeueBuffer", "kind": "buffer"}, {"id": "v2", "x": 640, "y": 196, "w": 470, "h": 60, "title": "Skia 录制绘制命令", "sub": "Vulkan 后端提交", "kind": "gpu"}, {"id": "v3", "x": 640, "y": 288, "w": 470, "h": 60, "title": "VulkanManager::swapBuffers", "sub": "presentCurrentBuffer", "kind": "call"}, {"id": "v4", "x": 640, "y": 380, "w": 470, "h": 60, "title": "App 显式 queueBuffer", "sub": "App 自己传入 fence", "kind": "hal"}], "edges": [{"from": "v1", "to": "v2", "kind": "buffer"}, {"from": "v2", "to": "v3", "kind": "call"}, {"from": "v3", "to": "v4", "kind": "hal"}]}], "details": {"egl": {"title": "EGL / OpenGL ES 路径", "body": "<b>App 不碰 queueBuffer。</b>\n\n调用链：CanvasContext::makeCurrent → 提交绘制 → CanvasContext::swapBuffers → EglManager::swapBuffers → eglSwapBuffersWithDamageKHR。\n\n到了 eglSwapBuffers，App 的代码就结束了。<b>queueBuffer 是 EGL 驱动在内部调用的</b>，应用代码里根本看不到这次调用 —— 所以读 App 源码找不到「谁把 buffer 交出去了」的答案。\n\nfence 同理：驱动负责在正确的时机把 fence 交给 BufferQueue。"}, "vk": {"title": "Vulkan 路径", "body": "<b>App 显式交付。</b>\n\n调用链：VulkanSurface::dequeueNativeBuffer → 提交绘制 → VulkanManager::swapBuffers → VulkanSurface::presentCurrentBuffer → <b>mNativeWindow->queueBuffer(...)</b>。\n\nApp 侧<b>明确地</b>调了 queueBuffer（VulkanSurface.cpp:520），并且自己决定传哪个 fence（:519）。\n\n好处是同步时机完全可控；代价是要自己保证 fence 传对了 —— 传错就是显示撕裂或永久等待。"}, "e1": {"title": "CanvasContext::makeCurrent", "body": "把 EGL 上下文绑定到当前线程。渲染线程在此之后的所有绘制调用都走这条 GLES 路径。\n\nEGL 路径的「准备」阶段是绑定上下文；Vulkan 路径的对应阶段是显式取缓冲区。"}, "e2": {"title": "Skia 录制绘制命令", "body": "Skia 把 DisplayList 翻译成具体的 GLES 绘制调用。同一份 DisplayList，在 Vulkan 路径下会翻译成 Vulkan 命令。"}, "e3": {"title": "EglManager::swapBuffers", "body": "EglManager.cpp:621。调 eglSwapBuffersWithDamageKHR，把当前帧交换出去。\n\n到这一步为止，App 还没碰过 queueBuffer。"}, "e4": {"title": "EGL 驱动内部 queueBuffer", "body": "<b>这一步在 App 源码里查不到。</b> queueBuffer 是 EGL 驱动在 eglSwapBuffers 内部调用的，App 只是间接触发了它。\n\n这是本节最值得记住的一点：同一条链路上，「谁调用 queueBuffer」在两条路径下答案不同。\n\n节点配色为绿色（缓冲 / 数据），表示这是一次缓冲传递。"}, "v1": {"title": "VulkanSurface::dequeueNativeBuffer", "body": "VulkanSurface.cpp:409 显式调 mNativeWindow->dequeueBuffer。App 自己管理槽位的取用时机。\n\nEGL 路径没有对应的一步 —— 它由 makeCurrent 隐式完成绑定，取缓冲发生在驱动内部。"}, "v2": {"title": "Skia 录制绘制命令", "body": "同一份 DisplayList，Vulkan 后端翻译成 Vulkan 命令。与 EGL 路径的差别在翻译目标，不在 DisplayList 本身。"}, "v3": {"title": "VulkanManager::swapBuffers", "body": "VulkanManager.cpp:802。调 surface->presentCurrentBuffer(dirtyRect, presentFence.release())。\n\n与 EGL 路径的 EglManager::swapBuffers 是同一层的东西 —— 都是「把这一帧交出去」的入口。"}, "v4": {"title": "App 显式 queueBuffer", "body": "VulkanSurface.cpp:520：<b>mNativeWindow->queueBuffer(mNativeWindow.get(), currentBuffer.buffer.get(), queuedFd)</b>。\n\nApp 显式调用，并自己决定传哪个 fence（:519）。传错就是显示撕裂或永久等待。\n\n节点配色为紫色（HAL / 接口边界），表示这一步是 App 直接越过驱动层、显式调用接口。"}}}, {"id": "draw-pipeline", "title": "一次 View 绘制到 GPU 显示的完整流程", "width": 1240, "height": 780, "lanes": [["UI 线程（App 进程）", 12, 36, 566, 712], ["RenderThread（App 进程）", 590, 36, 300, 712], ["SurfaceFlinger（合成进程）", 902, 36, 286, 712]], "nodes": [{"id": "u1", "x": 30, "y": 84, "w": 165, "h": 56, "title": "performDraw", "sub": "ViewRootImpl:5458", "kind": "call"}, {"id": "u2", "x": 225, "y": 84, "w": 182, "h": 56, "title": "measure / layout", "sub": "尺寸与位置", "kind": "call"}, {"id": "u3", "x": 437, "y": 84, "w": 140, "h": 56, "title": "draw", "sub": "遍历 View 树", "kind": "call"}, {"id": "u4", "x": 225, "y": 188, "w": 150, "h": 56, "title": "onDraw", "sub": "UI 线程执行", "kind": "call"}, {"id": "u5", "x": 405, "y": 188, "w": 140, "h": 56, "title": "DisplayList", "sub": "命令清单", "kind": "buffer"}, {"id": "u6", "x": 30, "y": 302, "w": 175, "h": 56, "title": "syncAndDrawFrame", "sub": "RenderProxy:181", "kind": "call"}, {"id": "r1", "x": 612, "y": 84, "w": 165, "h": 56, "title": "DrawFrameTask", "sub": "渲染线程执行", "kind": "thread"}, {"id": "r2", "x": 612, "y": 188, "w": 165, "h": 56, "title": "遍历 RenderNode", "sub": "准备 GPU 上下文", "kind": "gpu"}, {"id": "r7", "x": 612, "y": 302, "w": 165, "h": 56, "title": "dequeueBuffer", "sub": "要一块显存", "kind": "buffer"}, {"id": "r8", "x": 612, "y": 406, "w": 165, "h": 56, "title": "绘制到 Buffer", "sub": "Skia → GPU", "kind": "gpu"}, {"id": "r9", "x": 612, "y": 614, "w": 165, "h": 56, "title": "queueBuffer", "sub": "交出缓冲区", "kind": "buffer"}, {"id": "r10", "x": 792, "y": 614, "w": 180, "h": 56, "title": "随缓冲区交付的 fence", "sub": "acquireFence", "kind": "gpu"}, {"id": "s1", "x": 992, "y": 406, "w": 165, "h": 56, "title": "acquireBuffer", "sub": "Consumer:85", "kind": "remote"}, {"id": "s2", "x": 992, "y": 510, "w": 165, "h": 56, "title": "合成 + 送显", "sub": "HWC → DPU", "kind": "gpu"}, {"id": "r11", "x": 612, "y": 510, "w": 165, "h": 56, "title": "提交 GPU 指令", "sub": "finishFrame → GPU 完成栅栏", "kind": "call"}], "edges": [{"from": "u1", "to": "u2", "kind": "call", "label": "先量后排"}, {"from": "u2", "to": "u3", "kind": "call", "label": "再绘制"}, {"from": "u3", "to": "u4", "kind": "call", "label": "逐个回调"}, {"from": "u4", "to": "u5", "kind": "buffer", "label": "记录命令"}, {"from": "u5", "to": "u6", "kind": "async", "label": "跨线程提交"}, {"from": "u6", "to": "r1", "kind": "async", "label": "投递任务"}, {"from": "r1", "to": "r2", "kind": "call", "label": "执行绘制"}, {"from": "r2", "to": "r7", "kind": "call", "label": "申请缓冲"}, {"from": "r7", "to": "r8", "kind": "buffer", "label": "拿到内存"}, {"from": "r8", "to": "r11", "label": "画完"}, {"from": "r11", "to": "r9", "label": "提交后交出"}, {"from": "r9", "to": "r10", "kind": "fence", "label": "一起交出"}, {"from": "r10", "to": "s1", "kind": "binder", "label": "随 Buffer 一起交给消费者"}, {"from": "s1", "to": "s2", "kind": "call", "label": "合成并送显"}], "details": {"r1": {"title": "DrawFrameTask", "sub": "DrawFrameTask.cpp:44", "fields": [["是什么", "渲染线程上执行的一次绘制任务。"], ["做什么", "遍历 RenderNode 树，生成 GPU 命令。"], ["边界", "它消费的是已经记录好的 DisplayList，不重新调 onDraw。"], ["源码链接", "frameworks/base/libs/hwui/renderthread/DrawFrameTask.cpp:44"]]}, "r10": {"title": "随缓冲区交付的 fence", "sub": "acquireFence · BufferQueueProducer.cpp:993", "fields": [["它是什么", "生产者 <code>queueBuffer()</code> 的时候，GPU 工作已经排进队列了，但可能还没做完。这个 fence 就是那句「还没做完」的凭证。"], ["它跟谁走", "它跟着 <code>BufferItem</code> 一起进入队列，消费者 <code>acquireBuffer()</code> 拿到缓冲区时一并取到，然后等它 —— 等它 signal 了，才敢真正读这块缓冲区。"], ["别搞混", "它不是 <code>presentFence</code>（那个由 HWC 产出，表示「合成结果已送显」），也不是 <code>releaseFence</code>（那个从消费者回到生产者，表示「这块可以复用了」）。"]]}, "r11": {"title": "提交 GPU 指令", "sub": "finishFrame · 产出 presentFence", "fields": [["做什么", "把这一帧录制好的 GPU 命令提交给驱动，让 GPU 真正开始画。"], ["在哪一步", "在画完之后、交出缓冲区之前 —— 源码里就是 <code>vulkanManager().finishFrame()</code>，那一行的 trace 名字就叫「flush commands」。"], ["产出什么", "一个 <b>GPU 完成栅栏</b>（hwui 内部叫 <code>drawResult.presentFence</code>），保证「GPU 已经画完这一帧」。它随 buffer 交给消费者，<b>就是后面讲的 <code>acquireFence</code></b> —— 别和 §4 里 HWC 产出的那个 <code>presentFence</code>（表示已送显）混为一谈。"], ["CPU 等不等", "不等。CPU 提交完就继续跑下一帧，GPU 异步执行。"]]}, "r2": {"title": "遍历 RenderNode", "sub": "prepareTree · DrawFrameTask.cpp:191", "fields": [["做什么", "把 DisplayList 对应的 RenderNode 树走一遍，决定这一帧要画哪些图层、每层画在哪。"], ["在哪一步", "在 <code>syncFrameState()</code> 里，早于 <code>draw()</code> —— 先算清楚要画什么，再去画。"], ["为什么重要", "这一步决定了脏区（dirty rect）和要提交的绘制命令，是「画什么」的决策，不是「怎么画」。"]]}, "r7": {"title": "dequeueBuffer", "sub": "BufferQueueProducer.cpp:473", "fields": [["做什么", "从 BufferQueue 拿一个可写的空槽位。"], ["为什么存在", "缓冲区数量有限（通常 3 个），必须等上一帧用完。"], ["返回什么", "槽位号 + 一个 Fence（表示这个槽位之前的 GPU 工作是否已完成）。"], ["源码链接", "frameworks/native/libs/gui/BufferQueueProducer.cpp:473"]]}, "r9": {"title": "queueBuffer", "sub": "交出缓冲区 · BufferQueueProducer.cpp:981", "fields": [["做什么", "把画好的缓冲区交回 BufferQueue，同时把 <code>acquireFence</code> 一起挂上。"], ["交给谁", "消费者是 SurfaceFlinger。它拿到缓冲区后等 fence、合成、最后送显。"], ["之后", "生产者这边还会收到 <code>releaseFence</code>，表示「这块可以复用了」—— 那是下一轮的事。"]]}, "s1": {"title": "acquireBuffer", "sub": "BufferQueueConsumer.cpp:85", "fields": [["做什么", "SurfaceFlinger 从 BufferQueue 取出待合成的缓冲区。"], ["等待什么", "等 producer 的 Fence 触发，确认像素已经写完。"], ["源码链接", "frameworks/native/libs/gui/BufferQueueConsumer.cpp:85"]]}, "s2": {"title": "合成 + 送显", "sub": "HWC → DPU → Panel", "fields": [["做什么", "按图层层级合成，交给 HWC 决定用 GPU 还是硬件。"], ["FrontEnd", "Android 16 的 FrontEnd 每帧提供图层快照。"], ["最终", "扫描输出到屏幕。"]]}, "u1": {"title": "performDraw", "sub": "ViewRootImpl.java:5458", "fields": [["做什么", "每帧的绘制入口。检查屏幕是否关闭、视图是否存在，然后进入绘制。"], ["为什么这样设计", "屏幕关闭时直接返回，省掉整帧开销。"], ["下一步", "先 performMeasure / performLayout，再走绘制。"], ["源码链接", "frameworks/base/core/java/android/view/ViewRootImpl.java:5458"]]}, "u4": {"title": "onDraw", "sub": "View.java:22508", "fields": [["在哪里执行", "UI 线程。不是 RenderThread。"], ["做什么", "把绘制动作记进 DisplayList。"], ["常见误解", "以为 onDraw 里画的像素会立刻上屏——不会，它只是记录。"], ["源码链接", "frameworks/base/core/java/android/view/View.java:22508"]]}, "u6": {"title": "syncAndDrawFrame", "sub": "RenderProxy.cpp:181", "fields": [["做什么", "把 DisplayList 交给渲染线程，请求绘制一帧。"], ["边界类型", "这是线程切换（同进程），不是 Binder IPC。"], ["之后", "渲染线程开始执行 DrawFrameTask。"], ["源码链接", "frameworks/base/libs/hwui/renderthread/RenderProxy.cpp:181"]]}}}, {"id": "frame-animation", "title": "一帧的生命周期（可逐步展开）", "width": 1180, "height": 450, "steps": [{"n": 1, "caption": "VSync 信号到达，Choreographer 在 UI 线程安排这一帧的绘制。"}, {"n": 2, "caption": "performDraw 先做 measure 和 layout —— 尺寸没变就整段跳过。"}, {"n": 3, "caption": "遍历 View 树，每个 View 的 onDraw 在 UI 线程执行，把绘制命令记进 DisplayList。"}, {"n": 4, "caption": "syncAndDrawFrame 把 DisplayList 跨线程提交给 RenderThread。UI 线程到此结束。"}, {"n": 5, "caption": "RenderThread 执行 DrawFrameTask：准备 GPU 上下文，遍历 RenderNode 树。"}, {"n": 6, "caption": "从 BufferQueue dequeue 一块缓冲，Skia 把绘制命令翻译成 GPU 指令画进去。"}, {"n": 7, "caption": "queueBuffer 交还缓冲区，并附一个 Fence —— 它承诺「GPU 画完会通知你」。"}, {"n": 8, "caption": "SurfaceFlinger 收到 Buffer，等 Fence 触发后锁存到 Layer。"}, {"n": 9, "caption": "CompositionEngine 决定合成方式，HWC 尽量把合成交给硬件（Composer HAL）完成。"}, {"n": 10, "caption": "DPU 输出到屏幕，这一帧完成。"}], "lanes": [["UI 线程", 12, 36, 360, 390], ["RenderThread", 384, 36, 336, 390], ["SurfaceFlinger", 732, 36, 436, 390]], "nodes": [{"id": "s1", "x": 32, "y": 88, "w": 140, "h": 52, "title": "VSync", "sub": "Choreographer", "kind": "call", "step": 1}, {"id": "s2", "x": 196, "y": 88, "w": 150, "h": 52, "title": "measure/layout", "sub": "ViewRootImpl", "kind": "call", "step": 2}, {"id": "s3", "x": 32, "y": 180, "w": 140, "h": 52, "title": "onDraw", "sub": "UI 线程", "kind": "call", "step": 3}, {"id": "s4", "x": 196, "y": 180, "w": 150, "h": 52, "title": "DisplayList", "sub": "命令清单", "kind": "buffer", "step": 3}, {"id": "s5", "x": 32, "y": 272, "w": 150, "h": 52, "title": "syncAndDraw", "sub": "RenderProxy:181", "kind": "call", "step": 4}, {"id": "s6", "x": 386, "y": 272, "w": 160, "h": 52, "title": "DrawFrameTask", "sub": "渲染线程", "kind": "thread", "step": 5}, {"id": "s7", "x": 570, "y": 272, "w": 118, "h": 52, "title": "Skia", "sub": "→ GPU", "kind": "gpu", "step": 6}, {"id": "s8", "x": 386, "y": 180, "w": 160, "h": 52, "title": "dequeueBuffer", "sub": "要一块显存", "kind": "buffer", "step": 6}, {"id": "s9", "x": 570, "y": 180, "w": 118, "h": 52, "title": "queueBuffer", "sub": "+ Fence", "kind": "gpu", "step": 7}, {"id": "s10", "x": 734, "y": 180, "w": 165, "h": 52, "title": "acquireBuffer", "sub": "Consumer:85", "kind": "remote", "step": 8}, {"id": "s11", "x": 923, "y": 180, "w": 150, "h": 52, "title": "Latch", "sub": "Layer.cpp:1471", "kind": "call", "step": 8}, {"id": "s12", "x": 734, "y": 88, "w": 190, "h": 52, "title": "CompositionEngine", "sub": "合成策略", "kind": "remote", "step": 9}, {"id": "s13", "x": 960, "y": 88, "w": 150, "h": 52, "title": "HWC → DPU", "sub": "上屏", "kind": "hw", "step": 10}], "edges": [{"from": "s1", "to": "s2", "kind": "call", "label": "安排一帧", "step": 1}, {"from": "s2", "to": "s3", "kind": "call", "label": "开始绘制", "step": 2}, {"from": "s3", "to": "s4", "kind": "buffer", "label": "记录命令", "step": 3}, {"from": "s4", "to": "s5", "kind": "call", "label": "准备提交", "step": 4}, {"from": "s5", "to": "s6", "kind": "async", "label": "跨线程提交", "step": 4}, {"from": "s6", "to": "s8", "kind": "call", "label": "申请缓冲", "step": 6}, {"from": "s8", "to": "s7", "kind": "buffer", "label": "拿到内存", "step": 6}, {"from": "s7", "to": "s9", "kind": "buffer", "label": "绘制完成", "step": 7}, {"from": "s9", "to": "s10", "kind": "binder", "label": "提交 Buffer 与 Fence", "step": 7}, {"from": "s10", "to": "s11", "kind": "call", "label": "等 Fence 后锁存", "step": 8}, {"from": "s11", "to": "s12", "kind": "call", "label": "提供图层", "step": 9}, {"from": "s12", "to": "s13", "kind": "call", "label": "合成并送显", "step": 9}], "details": {"s3": {"title": "onDraw", "sub": "View.java:22508", "fields": [["在哪里执行", "UI 线程。"], ["做什么", "把绘制动作记进 DisplayList。"], ["常见误解", "以为这里画的像素会立刻上屏。不会，它只是记录。"], ["源码链接", "frameworks/base/core/java/android/view/View.java:22508"]]}, "s5": {"title": "syncAndDrawFrame", "sub": "RenderProxy.cpp:181", "fields": [["做什么", "把 DisplayList 交给渲染线程。"], ["边界类型", "线程切换（同进程），不是 Binder IPC。"], ["源码链接", "frameworks/base/libs/hwui/renderthread/RenderProxy.cpp:181"]]}, "s9": {"title": "queueBuffer + Fence", "sub": "BufferQueueProducer.cpp:981", "fields": [["做什么", "交还缓冲区，并给出 GPU 完成信号。"], ["为什么重要", "消费者不能读到还没画完的像素，Fence 就是这个保证。"], ["源码链接", "frameworks/native/libs/gui/BufferQueueProducer.cpp:981"]]}, "s11": {"title": "Latch", "sub": "Layer.cpp:1471", "fields": [["做什么", "把新缓冲区锁存为图层当前内容。"], ["必须先等 Fence", "确认 GPU 写完了才能读。"], ["源码链接", "frameworks/native/services/surfaceflinger/Layer.cpp:1471"]]}}}, {"id": "seq-record-vs-execute", "type": "sequence", "title": "DisplayList：UI 线程录制，RenderThread 执行", "caption": "同一帧分成两段：UI 线程先把绘制动作记成命令（DisplayList），RenderThread 再把命令执行成像素。onDraw 在前一段被调用，画出的像素在后一段才产生。", "width": 1180, "height": 700, "rowHeight": 66, "participants": [{"id": "ui", "title": "UI 线程", "sub": "ViewRootImpl", "kind": "thread", "x": 40, "w": 180}, {"id": "render", "title": "RenderThread", "sub": "HWUI / Skia", "kind": "thread", "x": 330, "w": 195}, {"id": "bq", "title": "BufferQueue", "sub": "Surface 上的队列", "kind": "buffer", "x": 635, "w": 190}, {"id": "sf", "title": "SurfaceFlinger", "sub": "合成并送显", "kind": "remote", "x": 930, "w": 205}], "lanes": [["① UI 线程：录制 —— 生成绘制命令，不产生像素", 20, 96, 1140, 174], ["② RenderThread：执行 —— 命令变成像素，缓冲区交出去", 20, 288, 1140, 372]], "messages": [{"from": "ui", "to": "ui", "label": "遍历 View 树", "kind": "call", "y": 140}, {"from": "ui", "to": "ui", "label": "onDraw：记录绘制命令", "kind": "call", "y": 200}, {"from": "ui", "to": "render", "label": "syncAndDrawFrame", "kind": "async", "y": 330}, {"from": "render", "to": "bq", "label": "dequeueBuffer 取目标", "kind": "buffer", "y": 390}, {"from": "render", "to": "render", "label": "执行 DisplayList", "kind": "call", "y": 448}, {"from": "render", "to": "render", "label": "Skia 栅格化到 buffer", "kind": "call", "y": 506}, {"from": "render", "to": "bq", "label": "eglSwapBuffers：入队", "kind": "buffer", "y": 566}, {"from": "bq", "to": "sf", "label": "acquireBuffer 取走", "kind": "fence", "y": 626}], "details": {"ui": {"title": "UI 线程：录制", "body": "UI 线程负责遍历 View 树，把每一个 View 的绘制动作记成命令，装进 RenderNode 的 DisplayList。它不碰 GPU，也不产生像素。\n\n对应源码：updateRootDisplayList → updateViewTreeDisplayList → 每个 View 的 updateDisplayListIfDirty → renderNode.beginRecording(...) 开始录制 → View.draw(canvas) → 用户重写的 onDraw 在这里被调用 → renderNode.endRecording() 收尾。\n\n注意：ThreadedRenderer 只是门面对象 —— updateRootDisplayList 是在调用者（UI 线程）上执行的，不是在 RenderThread 上。"}, "render": {"title": "RenderThread：执行", "body": "渲染线程拿到 DisplayList，遍历 RenderNode 树，真正调用 Skia 把命令变成 GPU 上的绘制调用。像素在这里才产生。\n\n对应源码：syncAndDrawFrame → DrawFrameTask.drawFrame → 遍历 RenderNode → CanvasContext::makeCurrent → 提交绘制 → CanvasContext::swapBuffers → EglManager::swapBuffers → eglSwapBuffersWithDamageKHR。\n\nSkia / GPU 不是独立线程 —— 它是渲染线程调用的绘制后端。eglSwapBuffers 之后，EGL 驱动内部会触发 ANativeWindow::queueBuffer。"}, "bq": {"title": "BufferQueue", "body": "生产者与消费者之间的缓冲区队列，挂在 Surface 上。生产者（渲染线程）取走一个空槽绘制、再交回去；消费者（SurfaceFlinger）取走画好的图层去合成。\n\n这不是可选的一层：没有它，App 进程和 SurfaceFlinger 就无法共享同一块图形内存。\n\n对应源码：BufferQueueProducer::dequeueBuffer / queueBuffer，BufferQueueConsumer::acquireBuffer / releaseBuffer。"}, "sf": {"title": "SurfaceFlinger", "body": "从 BufferQueue 取走各个图层的缓冲区，做合成（硬件合成器或 GPU 合成），最终送到屏幕。\n\n它不参与录制，也不参与执行 —— 它在链条的更后面。"}}}, {"id": "state-buffer-slot", "type": "state", "title": "BufferQueue 槽位：四种状态，以及叠加在它们之上的 SHARED 标志", "caption": "一个槽位初始是 FREE，在四种状态之间流转。SHARED 不是第五种状态，而是叠加在任一状态之上的标志（顶部斜纹旗标）—— 也就是说 BufferSlot.h 用的是「三个计数器 + 一个共享标志」的组合，不是五个互斥的枚举。", "width": 1200, "height": 600, "states": [{"id": "free", "x": 60, "y": 100, "w": 200, "h": 62, "title": "FREE", "sub": "空闲，归 BufferQueue", "kind": "buffer"}, {"id": "dequeued", "x": 60, "y": 270, "w": 200, "h": 62, "title": "DEQUEUED", "sub": "生产者持有，在画", "kind": "buffer"}, {"id": "queued", "x": 430, "y": 270, "w": 200, "h": 62, "title": "QUEUED", "sub": "画完待合成，归队列", "kind": "buffer"}, {"id": "acquired", "x": 800, "y": 270, "w": 200, "h": 62, "title": "ACQUIRED", "sub": "消费者持有，在合成", "kind": "buffer"}, {"id": "shared", "x": 60, "y": 26, "w": 940, "h": 36, "title": "SHARED = true  ·  叠加标志，不是独立状态（可与上面任一状态共存）", "sub": null, "kind": "flag"}], "transitions": [{"from": "free", "to": "dequeued", "label": "dequeueBuffer", "kind": "call"}, {"from": "dequeued", "to": "queued", "label": "queueBuffer", "kind": "buffer"}, {"from": "dequeued", "to": "free", "label": "cancelBuffer", "kind": "fence"}, {"from": "queued", "to": "acquired", "label": "acquireBuffer", "kind": "binder"}, {"from": "queued", "to": "free", "label": "新帧到来", "kind": "fence", "guard": "异步模式：旧帧直接被丢弃"}, {"from": "acquired", "to": "free", "label": "releaseBuffer", "kind": "fence"}], "details": {"free": {"title": "FREE：空闲，归 BufferQueue 所有", "body": "槽位是空的，任何持有者都可以取走。这是唯一可以直接被 dequeueBuffer 取用的状态。\n\n判定条件（BufferSlot.h）：三个计数器全为 0，且不是共享模式。"}, "dequeued": {"title": "DEQUEUED：生产者持有", "body": "生产者已经把槽位取走，正在往里画。\n\n生产者可以改内容 —— 但要等 release fence 被 signal 之后才安全。\n\n下一步：queueBuffer 交回（→ QUEUED），或 cancelBuffer 放弃（→ FREE）。"}, "queued": {"title": "QUEUED：画完待合成", "body": "生产者画完了，把缓冲区交回队列，等消费者来取。槽位重新归 BufferQueue 所有。\n\n内容在 fence signal 之前不能被消费者读 —— 这是「生产者画完了」和「消费者可以读了」之间的分界。\n\n下一步：acquireBuffer 被取走（→ ACQUIRED）；异步模式下如果新帧到来，这个槽位会被直接回收（→ FREE）。"}, "acquired": {"title": "ACQUIRED：消费者持有", "body": "SurfaceFlinger 取走了这个缓冲区，正在用它合成。\n\n同样地，内容要等 acquire fence signal 之后才能读。\n\n用完调 releaseBuffer，槽位回到 FREE。"}, "shared": {"title": "SHARED = true", "body": "这是这张图最容易误读的地方。\n\n前四个状态是互斥的 —— 槽位在任一时刻只处于其中一个。而 SHARED 是一个布尔标志，可以叠加在前四个状态之上。\n\n源码里的定义是一张表：mShared / mDequeueCount / mQueueCount / mAcquireCount 四个字段的组合。FREE 要求三个计数全为 0；DEQUEUED 要求 dequeue=1；QUEUED 要求 queue=1；ACQUIRED 要求 acquire=1。SHARED 则允许 mShared=true 且计数任意。\n\n所以共享缓冲模式下的槽位可以「既是 SHARED 又是 DEQUEUED」，也可以被反复 dequeue / queue / acquire。"}}, "legend": [{"kind": "call", "label": "普通调用"}, {"kind": "buffer", "label": "缓冲区交接"}, {"kind": "fence", "label": "fence 同步 / 取消"}, {"kind": "binder", "label": "跨进程接口"}], "legendY": 556, "legendX": 60}]
+</script>
+
+<!-- 图形引擎 -->
+<script>
+/* ============================================================
+   course-diagram.js — 交互式技术图形引擎
+   ------------------------------------------------------------
+   设计目标（针对第一轮评审的每一条意见）：
+   1. 连线不交叉 —— 自动选端口 + 正交折线
+   2. 箭头够大 —— 9×9 marker，独立于线宽
+   3. 标签不遮挡 —— 放在连线的水平/垂直段之外，带白底衬板
+   4. 图例完整 —— 每种节点类型和连线类型都有
+   5. 状态不只靠颜色 —— 形状区分（虚线边框 / 圆角 / 双线）
+   6. 悬停高亮 —— 相关节点/连线加亮，其余淡出
+   7. 点击展开 —— 侧栏显示详细文字
+   8. 线程边界用虚线 —— 且图例里明确说明
+   ============================================================ */
+(function (global) {
+  'use strict';
+
+  /* ── 节点类型 → 配色 ────────────────────────────────────── */
+  const NODE_KINDS = {
+    proc:   { bg: '#eef2f7', stroke: '#8a97a8', label: '进程 / 容器',    shape: 'box' },
+    call:   { bg: '#e4effc', stroke: '#0b62d0', label: 'App 进程内组件', shape: 'box' },
+    thread: { bg: '#fbeaf3', stroke: '#a8386e', label: '线程',            shape: 'pill' },
+    buffer: { bg: '#e3f5e9', stroke: '#16713b', label: '缓冲 / 数据',     shape: 'box' },
+    gpu:    { bg: '#fff4d6', stroke: '#8a5b00', label: 'GPU / 图形库',    shape: 'box' },
+    hal:    { bg: '#f0e8fb', stroke: '#6b3fa0', label: 'HAL / 接口边界',  shape: 'box' },
+    remote: { bg: '#e0f2f7', stroke: '#0d6a8a', label: '系统服务进程',    shape: 'box' },
+    hw:     { bg: '#f4ece4', stroke: '#8a5a2b', label: '硬件 / 内核',     shape: 'box' },
+    /* 三类 Fence 各自一种颜色 —— 它们在语义上方向不同，
+       共用一种颜色会让读者分不清哪条是哪条。 */
+    fence_acquire:  { bg: '#e4effc', stroke: '#0b62d0', label: 'acquireFence（生产者→消费者）', shape: 'box' },
+    fence_release:  { bg: '#fdf0e0', stroke: '#b0640a', label: 'releaseFence（消费者→生产者）', shape: 'box' },
+    fence_present:  { bg: '#eaf3ea', stroke: '#2c6b34', label: 'presentFence（HWC→生产者，兼图层 releaseFence）', shape: 'box' }
+  };
+
+  /* ── 连线类型 → 配色 + 线型 ───────────────────────────────
+     线型区分语义，不只靠颜色：
+       call   实线 = 同线程函数调用
+       async  长虚线 = 跨线程提交
+       binder 点划线 = Binder IPC（跨进程）
+       buffer 长虚线+方头 = Buffer 传递
+       fence  细虚线 = 同步信号
+  */
+  const EDGE_KINDS = {
+    call:   { stroke: '#0b62d0', label: '调用（同线程）',       dash: null,       w: 2.2 },
+    async:  { stroke: '#a8386e', label: '跨线程提交',           dash: '9 5',      w: 2.4 },
+    binder: { stroke: '#0d6a8a', label: 'Binder IPC（跨进程）', dash: '14 5 3 5', w: 2.4 },
+    hal:    { stroke: '#6b3fa0', label: 'HAL / 内核接口调用',   dash: '2 3',      w: 2.2 },
+    buffer: { stroke: '#16713b', label: 'Buffer 传递',         dash: '7 4',      w: 2.4 },
+    fence:  { stroke: '#8a5b00', label: 'Fence 同步信号',      dash: '2 4',      w: 2.0 }
+  };
+  /* 暴露给新图种渲染器 —— 颜色表只有一份，
+     否则同一个概念在时序图里会是另一个颜色。 */
+  global.COURSE_NODE_KINDS = NODE_KINDS;
+  global.COURSE_EDGE_KINDS = EDGE_KINDS;
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  /* ── 端口锚点 ──────────────────────────────────────────── */
+  function anchor(node, side) {
+    const n = node;
+    switch (side) {
+      case 'top':    return [n.x + n.w / 2, n.y];
+      case 'bottom': return [n.x + n.w / 2, n.y + n.h];
+      case 'left':   return [n.x, n.y + n.h / 2];
+      default:       return [n.x + n.w, n.y + n.h / 2];
+    }
+  }
+
+  /* ── 自动选端口：让连线从彼此背离的一侧出发 ────────────── */
+  function autoPorts(a, b) {
+    const acx = a.x + a.w / 2, acy = a.y + a.h / 2;
+    const bcx = b.x + b.w / 2, bcy = b.y + b.h / 2;
+    const dx = bcx - acx, dy = bcy - acy;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      return dx >= 0 ? ['right', 'left'] : ['left', 'right'];
+    }
+    return dy >= 0 ? ['bottom', 'top'] : ['top', 'bottom'];
+  }
+
+  /* ── 正交折线路径 ──────────────────────────────────────── */
+  function orthPath(x1, y1, x2, y2, fromSide, viaY) {
+    /* viaY：指定绕行的高度。
+       有些边必须从中间节点上方或下方绕过去 ——
+       比如 HWC → 屏幕，中间夹着 presentFence 节点，
+       直线会从节点身上穿过去，视觉上像那两个节点相连。
+       这种情况在边数据里写 "viaY"，这里就走 L 形绕行。 */
+    if (viaY !== undefined && viaY !== null) {
+      const startSide = x1 <= x2 ? 'left' : 'right';
+      return `M${x1},${y1} L${x1},${viaY} L${x2},${viaY} L${x2},${y2}`;
+    }
+    if (fromSide === 'right' || fromSide === 'left') {
+      const mid = (x1 + x2) / 2;
+      return `M${x1},${y1} L${mid},${y1} L${mid},${y2} L${x2},${y2}`;
+    }
+    const mid = (y1 + y2) / 2;
+    return `M${x1},${y1} L${x1},${mid} L${x2},${mid} L${x2},${y2}`;
+  }
+
+  /* ── 标签位置：落在连线的水平段上方 / 垂直段右侧，
+        绝不放在几何中点（那里常常正好卡在两个节点之间） ── */
+  function labelSpot(x1, y1, x2, y2, fromSide) {
+    if (fromSide === 'right' || fromSide === 'left') {
+      /* 标签落在水平段的中点正上方，线在标签处断开 */
+      return { x: (x1 + x2) / 2, y: y1 - 12, anchor: 'middle' };
+    }
+    /* 垂直段：标签落在中点右侧 */
+    return { x: x1 + 12, y: (y1 + y2) / 2, anchor: 'start' };
+  }
+
+  /* ── 估算标签宽度：CJK 全角、拉丁半角 ──────────────────── */
+  function measureLabel(s, fontSize) {
+    let units = 0;
+    for (const ch of String(s)) {
+      const c = ch.codePointAt(0);
+      /* CJK 统一表意文字、全角标点、日文假名 → 全角 */
+      const wide = (c >= 0x2E80 && c <= 0x9FFF) ||
+                   (c >= 0xAC00 && c <= 0xD7AF) ||
+                   (c >= 0xF900 && c <= 0xFAFF) ||
+                   (c >= 0xFF00 && c <= 0xFF60) ||
+                   (c >= 0x3000 && c <= 0x303F);
+      units += wide ? 1 : 0.56;
+    }
+    return units * fontSize;
+  }
+
+  /* ============================================================
+     主渲染器
+     ============================================================ */
+  function renderSVG(fig) {
+    const W = fig.width || 1000;
+    const H = fig.height || 460;
+    const byId = {};
+    (fig.nodes || []).forEach(n => { byId[n.id] = n; });
+
+    const kinds = Object.keys(EDGE_KINDS);
+    const defs = kinds.map(k => `
+      <marker id="ah-${fig.id}-${k}" viewBox="0 0 12 12" refX="11" refY="6"
+              markerWidth="9" markerHeight="9" orient="auto-start-reverse"
+              markerUnits="strokeWidth">
+        <path d="M1,1 L11,6 L1,11 z" fill="${EDGE_KINDS[k].stroke}"/>
+      </marker>`).join('');
+
+    let s = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}"
+         role="img" aria-label="${esc(fig.title || '架构图')}"
+         class="course-svg" data-fig="${esc(fig.id)}">
+      <defs>${defs}</defs>`;
+
+    /* ── 泳道 / 边界（可选）── */
+    (fig.lanes || []).forEach(l => {
+      const label = l[0], x = l[1], y = l[2], w = l[3], h = l[4];
+      const dashed = l[5] !== false;
+      s += `<g class="arch-lane">
+        <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12"
+              fill="#f4f6f8" stroke="${dashed ? '#a8b2bf' : 'none'}"
+              stroke-width="1.2" ${dashed ? 'stroke-dasharray="7 5"' : ''}/>
+        <text class="arch-lane-title" x="${x + 18}" y="${y + 26}" fill="#2b3542"
+              font-family="var(--font-mono)" font-size="15" font-weight="800"
+              letter-spacing=".05em">${esc(label)}</text>
+      </g>`;
+    });
+
+    /* ── 连线（先画，压在节点下）── */
+    (fig.edges || []).forEach(e => {
+      const a = byId[e.from], b = byId[e.to];
+      if (!a || !b) return;
+      const kind = EDGE_KINDS[e.kind] ? e.kind : 'call';
+      const col = EDGE_KINDS[kind].stroke;
+      const auto = autoPorts(a, b);
+      const fs = e.fromPort || auto[0];
+      const ts = e.toPort || auto[1];
+
+      const [x1, y1] = anchor(a, fs);
+      const [x2, y2] = anchor(b, ts);
+      const dash = EDGE_KINDS[kind].dash
+        ? ` stroke-dasharray="${EDGE_KINDS[kind].dash}"` : '';
+      const estep = e.step ? ` data-step="${e.step}"` : '';
+      const isMain = !!e.stepNo;
+      const hasMain = (fig.edges || []).some(x => x.stepNo);
+      const mainCls = isMain ? ' main-path' : '';
+      const dimCls = (hasMain && !isMain) ? ' side-path' : '';
+
+      const LBL_FS = 14;
+      const hasLabel = !!e.label;
+      let tw = 0, lx = 0, ly = 0, anchorMode = 'middle';
+      /* 标签放不下时的退路：抬到节点上方，绝不压住节点 */
+      let lift = false;
+
+      if (hasLabel) {
+        tw = measureLabel(e.label, LBL_FS) + 16;
+
+        if (fs === 'right' || fs === 'left') {
+          /* 标签必须完全避开节点所在的纵向区间。
+             连线走在节点的中线高度，所以「线上方 14px」仍在节点带内 ——
+             必须抬到节点顶边之上。
+
+             放置顺序：
+               1. 节点行**下方**的间隙（首选，间隙总是够宽）
+               2. 节点行**上方**（但必须避开泳道标题带）
+               3. 侧向偏移（水平线旁边，代价是标签不居中于线）
+
+             曾经的一个 bug：上方回落只判了 tgtTop，没有判
+             「上方是不是泳道标题的高度」—— 结果第 1、2 行的标签
+             压在分区标题上，屏幕上看得出、布局审计却报 0
+             （审计只查 label×node，不查 label×lane 标题）。 */
+          const mid = (x1 + x2) / 2;
+
+          /* 候选纵向位置，从最优先到最次要。
+             每一个候选都要同时满足：
+               - 不压节点（源节点、目标节点、同行其他节点）
+               - 不压泳道标题
+             泳道之间是有 72px 间隙的，那才是标签真正该待的地方。 */
+          const cands = [];
+          const push = y => cands.push(y);
+
+          /* 1) 节点行下方、下一条泳道标题之上 */
+          push(a.y + a.h + 10);
+          /* 2) 节点行上方、本泳道标题之下 */
+          push(a.y - 34);
+          /* 3) 线上方（水平线的正上方，与节点行错开） */
+          push(a.y - 20);
+          /* 4) 更下方 */
+          push(a.y + a.h + 28);
+
+          const banned = labelBands(a.y);
+          let placed = false;
+          for (const cy of cands) {
+            const lb = { y: cy, h: 24 };
+            if (!hitsAny(lb, banned)) { ly = cy; placed = true; break; }
+          }
+          if (!placed) {
+            /* 全部候选都被占 —— 往下再找几档 */
+            for (let k = 1; k <= 6 && !placed; k++) {
+              const cy = a.y + a.h + 10 + k * 26;
+              if (!hitsAny({ y: cy, h: 24 }, banned)) { ly = cy; placed = true; }
+            }
+          }
+          if (!placed) ly = a.y + a.h + 10;
+
+          lx = mid - tw / 2;
+          anchorMode = 'middle';
+        } else {
+          /* 垂直段：标签放在线的侧面。
+             右侧被节点占了就放左侧 —— 宁可窄一点也不压节点。 */
+          const mid = (y1 + y2) / 2;
+          ly = mid - 12;
+          const rightRoom = b.x - (x1 + 12);
+          const leftRoom = (x1 - 12) - a.x;
+          if (rightRoom >= tw + 6) {
+            lx = x1 + 12;
+          } else if (leftRoom >= tw + 6) {
+            lx = x1 - 12 - tw;
+          } else {
+            /* 两侧都不够 —— 放到线的下方 */
+            lx = x1 - tw / 2;
+            ly = y2 + 6;
+          }
+        }
+      }
+
+      /* 带标签的连线：在标签处断开，让文字完全独立于线。
+         两段路径：线 → (缺口) → 标签 → (缺口) → 线。 */
+      const seg = (d1, d2) =>
+        `<path class="arch-edge${mainCls}${dimCls}" data-kind="${kind}" data-from="${esc(e.from)}"
+           data-to="${esc(e.to)}"${estep} d="${d1}" fill="none" stroke="${col}"
+           stroke-width="${e.stepNo ? EDGE_KINDS[kind].w + 1.1 : EDGE_KINDS[kind].w}" stroke-linejoin="round"${dash}/>`;
+
+      /* 主路径编号：边中点的带序号小圆。
+         位置由 resolveCollisions 统一分配 —— 它和边标签是同一类问题：
+         都要在节点、泳道标题、连线、彼此之间找到空位。
+         这里只给出理想位置。 */
+      if (e.stepNo) {
+        const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+        const isH = (fs === 'right' || fs === 'left');
+        const cx = mx + (isH ? 0 : 17);
+        const cy = my + (isH ? -23 : 0);
+        s += `<g class="arch-stepno" data-stepno="${e.stepNo}"
+             data-ix="${cx - 10.5}" data-iy="${cy - 10.5}">
+          <circle cx="${cx}" cy="${cy}" r="10.5" fill="#ffffff" stroke="${col}" stroke-width="1.5"/>
+          <text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${col}"
+                font-family="var(--font-mono)" font-size="11.5" font-weight="700"
+                >${e.stepNo}</text>
+        </g>`;
+      }
+
+      if (!hasLabel || lift) {
+        const d = orthPath(x1, y1, x2, y2, fs, e.viaY);
+        s += `<path class="arch-edge${mainCls}${dimCls}" data-kind="${kind}" data-from="${esc(e.from)}"
+               data-to="${esc(e.to)}"${estep} d="${d}" fill="none" stroke="${col}"
+               stroke-width="${e.stepNo ? EDGE_KINDS[kind].w + 1.1 : EDGE_KINDS[kind].w}" stroke-linejoin="round"${dash}
+               marker-end="url(#ah-${fig.id}-${kind})"/>`;
+        if (hasLabel && lift) {
+          s += `<g class="arch-elabel">
+            <rect x="${lx}" y="${ly}" width="${tw}" height="24" rx="5"
+                  fill="#ffffff" stroke="${col}" stroke-width="1.2"/>
+            <text x="${lx + tw / 2}" y="${ly + 16.5}" text-anchor="middle"
+                  fill="${col}" font-family="var(--font-body)" font-size="${LBL_FS}"
+                  font-weight="600">${esc(e.label)}</text>
+          </g>`;
+        }
+      } else {
+        /* 水平段：线在标签正下方经过 —— 标签抬到线上方 14px，
+           所以线其实不需要断开；只有垂直段才需要断开避免压字。 */
+        if (fs === 'right' || fs === 'left') {
+          const d = orthPath(x1, y1, x2, y2, fs, e.viaY);
+          s += `<path class="arch-edge${mainCls}${dimCls}" data-kind="${kind}" data-from="${esc(e.from)}"
+                 data-to="${esc(e.to)}"${estep} d="${d}" fill="none" stroke="${col}"
+                 stroke-width="${e.stepNo ? EDGE_KINDS[kind].w + 1.1 : EDGE_KINDS[kind].w}" stroke-linejoin="round"${dash}
+                 marker-end="url(#ah-${fig.id}-${kind})"/>`;
+        } else {
+          /* 垂直段：标签在右侧，线在标签高度处断开 */
+          const mid = (y1 + y2) / 2;
+          const gapT = mid - 14;
+          const gapB = mid + 14;
+          const d1 = `M${x1},${y1} L${x1},${gapT}`;
+          const d2 = `M${x1},${gapB} L${x2},${y2}`;
+          s += seg(d1);
+          /* 末段带箭头 */
+          s += `<path class="arch-edge${mainCls}${dimCls}" data-kind="${kind}" data-from="${esc(e.from)}"
+                 data-to="${esc(e.to)}"${estep} d="${d2}" fill="none" stroke="${col}"
+                 stroke-width="${e.stepNo ? EDGE_KINDS[kind].w + 1.1 : EDGE_KINDS[kind].w}" stroke-linejoin="round"${dash}
+                 marker-end="url(#ah-${fig.id}-${kind})"/>`;
+        }
+
+        s += `<g class="arch-elabel">
+          <rect x="${lx}" y="${ly}" width="${tw}" height="24" rx="5"
+                fill="#ffffff" stroke="${col}" stroke-width="1.2"/>
+          <text x="${lx + tw / 2}" y="${ly + 16.5}" text-anchor="middle"
+                fill="${col}" font-family="var(--font-body)" font-size="${LBL_FS}"
+                font-weight="600">${esc(e.label)}</text>
+        </g>`;
+        /* 竖排变体：框已在上面改过位置，这里不用再动 */
+      }
+    });
+
+  
+  /* 泳道标题的文字带 —— 标签绝不能落在这些带里。
+     标题在泳道顶部（lane.y+26 为基线，15px 字高），
+     所以标题带约为 [lane.y+10, lane.y+38]。 */
+  function laneTitleBands() {
+    const out = [];
+    (fig.lanes || []).forEach(l => {
+      const [, , ly0, , lh] = l;
+      out.push({ y0: ly0 + 8, y1: ly0 + 40, why: 'lane title' });
+    });
+    return out;
+  }
+
+  /* 节点带的上下沿 —— 标签不能压任何节点 */
+  function nodeBands() {
+    const out = [];
+    (fig.nodes || []).forEach(n => {
+      out.push({ y0: n.y - 4, y1: n.y + n.h + 4, why: 'node ' + n.id });
+    });
+    return out;
+  }
+
+  /* 给定纵向位置，是否与任何禁区相交 */
+  function hitsAny(lb, bands) {
+    return bands.some(bd => lb.y < bd.y1 && lb.y + lb.h > bd.y0);
+  }
+
+  /* 某一行节点附近的全部禁区 */
+  function labelBands(nodeY) {
+    const bands = laneTitleBands().concat(nodeBands());
+    /* 只保留与本行附近有关的禁区（上下 120px），否则候选会被远处节点否掉 */
+    return bands.filter(bd => bd.y1 > nodeY - 140 && bd.y0 < nodeY + 160);
+  }
+
+  /* ── 节点 ── */
+    /* ── 标题必须放得进框里 ──
+       标题是居中的，框太窄时它会从两边溢出；右边那一截
+       会正好撞上框外的步骤徽标（实测最小间距只剩 2.6px）。
+       与其事后调徽标位置，不如一开始就让框能容纳标题。
+       mono 16px 的字符宽约 9.6px，两侧各留 12px 内边距。 */
+    const TITLE_CH_W = 9.6, TITLE_PAD = 13;
+    (fig.nodes || []).forEach(n => {
+      const k = NODE_KINDS[n.kind] || NODE_KINDS.call;
+      const isPill = k.shape === 'pill';
+      const rx = isPill ? n.h / 2 : 10;
+      /* 需要的最小宽度 */
+      const need = (n.title || n.id).length * TITLE_CH_W + TITLE_PAD * 2;
+      if (need > n.w) {
+        /* 往右扩，左边界不动 —— 这样不会撞左边的节点。
+           但右边可能已经有邻居，所以先看一行里最靠右的邻居在哪，
+           再决定是扩宽还是缩小字号。 */
+        const canvasW = fig.w || 1000;
+        /* 同一水平带上的节点（会互相挤）*/
+        const rowPeers = (fig.nodes || []).filter(m =>
+          m !== n && Math.abs(m.y - n.y) < (n.h + m.h) / 2);
+        let room = canvasW - 8 - n.x;
+        for (const m of rowPeers) {
+          if (m.x > n.x) room = Math.min(room, m.x - n.x - 12);
+        }
+        if (need <= room) {
+          n.w = Math.ceil(need);
+        } else {
+          n._titleScale = Math.max(0.68, n.w / need);
+        }
+      }
+      const sub = n.sub ? `<text x="${n.x + n.w / 2}" y="${n.y + n.h / 2 + 16}"
+            text-anchor="middle" fill="#7b8694"
+            font-family="var(--font-body)" font-size="13.5">${esc(n.sub)}</text>` : '';
+      const ty = n.sub ? n.y + n.h / 2 - 4 : n.y + n.h / 2 + 5;
+      const nstep = n.step ? ` data-step="${n.step}"` : '';
+      const onMain = (fig.edges || []).some(e =>
+        e.stepNo && (e.from === n.id || e.to === n.id));
+      const figHasMain = (fig.edges || []).some(e => e.stepNo);
+      const nCls = figHasMain ? (onMain ? ' main-node' : ' side-node') : '';
+      /* 有没有说明，决定这个节点是不是一个「按钮」。
+         之前所有节点都带 role="button" + tabindex，
+         但点击没说明的节点时回调什么都不做 —— 侧栏留着上一次的内容，
+         用户看到的是另一个组件的说明，还以为就是这个节点的。
+
+         所以：没有说明的节点不假装是按钮（不加 tabindex/role，
+         也不给 pointer 光标）。有说明的才声明为可激活。 */
+      const hasDetail = !!(fig.details && fig.details[n.id]);
+      const nodeRole = hasDetail
+        ? ' tabindex="0" role="button"'
+        : '';
+      const nodeAria = hasDetail
+        ? ` aria-label="${esc(n.title || n.id)}，按回车查看详细说明"`
+        : ` aria-label="${esc(n.title || n.id)}"`;
+      s += `<g class="arch-node${nCls}${hasDetail ? '' : ' no-detail'}" data-id="${esc(n.id)}" data-kind="${esc(n.kind || 'call')}"
+             ${nstep}${nodeRole}${nodeAria}>
+        <rect class="arch-box" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}"
+              rx="${rx}" fill="${k.bg}" stroke="${k.stroke}" stroke-width="1.8"/>
+        <text x="${n.x + n.w / 2}" y="${ty}"
+              text-anchor="middle" fill="#14181f"
+              font-family="var(--font-mono)" font-size="${(16 * (n._titleScale || 1)).toFixed(2)}" font-weight="600"
+              >${esc(n.title || n.id)}</text>
+        ${sub}
+        ${n.step ? `<g class="arch-node-step">
+          <circle cx="${n.x + n.w + 13}" cy="${n.y + 11}" r="11"
+                  fill="${k.stroke}" stroke="#ffffff" stroke-width="1.5"/>
+          <text x="${n.x + n.w + 13}" y="${n.y + 15}" text-anchor="middle"
+                fill="#ffffff" font-family="var(--font-mono)" font-size="11.5"
+                font-weight="700">${n.step}</text>
+        </g>` : ''}
+      </g>`;
+    });
+
+    s += '</svg>';
+    return s;
+  }
+
+  /* ── 图例：每种出现过的节点类型与连线类型都列出 ── */
+  function renderLegend(fig) {
+    const nodeKinds = [];
+    (fig.nodes || []).forEach(n => {
+      const k = n.kind || 'call';
+      if (!nodeKinds.includes(k)) nodeKinds.push(k);
+    });
+    const edgeKinds = [];
+    (fig.edges || []).forEach(e => {
+      const k = e.kind || 'call';
+      if (!edgeKinds.includes(k)) edgeKinds.push(k);
+    });
+
+    let h = '<div class="arch-legend">';
+    h += '<span class="lg-title">节点</span>';
+
+    nodeKinds.forEach(k => {
+      // 未知类型不能让它崩在这里。
+      //
+      // 崩在这里的后果特别隐蔽：renderLegend 是在 mount() 里调的，
+      // 一旦抛异常，mount() 整个中断 —— 节点画出来了，但**点击事件
+      // 根本没绑定**。页面看起来完全正常（7 张图、82 个节点都在），
+      // 但点任何节点都没有反应。
+      //
+      // 这就是「图能显示但不能点」的根因。
+      // 未知类型退回到 call 的配色，图例里照实标出这个名字。
+      const info = NODE_KINDS[k] || NODE_KINDS.call;
+      const label = NODE_KINDS[k] ? info.label : (k + '（未知类型）');
+      h += `<span class="item"><span class="swatch box" style="background:${info.bg};`
+         + `border-color:${info.stroke}"></span>${esc(label)}</span>`;
+    });
+    h += '<span class="lg-title">连线</span>';
+    edgeKinds.forEach(k => {
+      const info = EDGE_KINDS[k] || EDGE_KINDS.call;
+      const label = EDGE_KINDS[k] ? info.label : (k + '（未知类型）');
+      const style = info.dash
+        ? `border-top-style:dashed;` : '';
+      h += `<span class="item"><span class="swatch" style="border-top-color:${info.stroke};${style}"></span>`
+         + `${esc(label)}</span>`;
+    });
+    h += '<span class="item lg-note">箭头表示命令或数据的流向</span>';
+    h += '</div>';
+    return h;
+  }
+
+  /* ============================================================
+     碰撞避让扫描
+     ------------------------------------------------------------
+     渲染器的几何规则已经处理了绝大多数情况，但总有边角。
+     这一遍把仍然压住节点的标签竖直挪开 —— 宁可标签离连线远一点，
+     也不能压在节点上。
+     ============================================================ */
+  function resolveCollisions(container, fig) {
+    const svg = container.querySelector('.course-svg');
+    if (!svg) return;
+
+    /* ────────────────────────────────────────────────────────────
+       全局标签分配：一次算完，不做逐个贪心
+
+       逐个贪心的问题：标签 A 让开后，占了标签 B 原本的槽位，
+       B 再让，又可能压到 C……最后互相挤成一团（实测会新造出
+       label_over_node）。所以这里改成：
+
+         1. 收集所有标签，按「理想位置 → 候选位置」排好
+         2. 对每个标签，从理想位置开始向外找第一个**空位**
+         3. 空位 = 不与任何节点、泳道标题、已放置标签相交
+
+       标签之间不相交是硬约束，所以先放的会挡住后放的 ——
+       但因为每个标签的候选集是按「离理想位置多近」排序的，
+       结果是整体位移最小，而不是互相推挤。
+       ──────────────────────────────────────────────────────────── */
+
+    const VB = svg.getAttribute('viewBox').split(/[ ,]+/).map(Number);
+    const VW = VB[2], VH = VB[3];
+
+    const nodeBoxes = Array.from(svg.querySelectorAll('.arch-node .arch-box'))
+      .map(el => ({
+        x: parseFloat(el.getAttribute('x')),
+        y: parseFloat(el.getAttribute('y')),
+        w: parseFloat(el.getAttribute('width')),
+        h: parseFloat(el.getAttribute('height')),
+      }));
+
+    const laneBands = (fig.lanes || []).map(l => ({
+      x: l[1], y: l[2] + 8, w: l[3], h: 32,
+    }));
+
+    /* 新图种（时序/状态/对比）多两类会占地方的标记：
+       时序图的生命线（一条竖线），状态图的初始标记（一个小圆）。
+       它们不在 fig.lanes 里，也不在 .arch-node 里 ——
+       不加进来的话，标签就可能压到生命线上，
+       而碰撞审计同样查不到（审计只认 lane 标题和节点框）。 */
+    const extraBands = [];
+    /* 生命线是**竖线**，不是矩形。
+       整条线当矩形禁区是错的：它贯穿全图，
+       标签无论上下挪都还在里面，水平挪又跳不出
+       两条生命线之间的间距（参与者间距 290px，
+       而一个标签可能就有 300px 宽）。
+
+       正确的禁区是「竖线与标签垂直区间的那一小段」——
+       标签只要不压到**自己那一段**生命线就行，
+       跨过上方或下方的生命线不算压线。
+
+       所以这里不预生成矩形，而是记下线的位置，
+       在检查每个标签时按标签的 y 区间算相交。 */
+    const lifelines = [];
+    svg.querySelectorAll('.arch-lifeline').forEach(el => {
+      const x1 = parseFloat(el.getAttribute('x1'));
+      const x2 = parseFloat(el.getAttribute('x2'));
+      const y1 = parseFloat(el.getAttribute('y1'));
+      const y2 = parseFloat(el.getAttribute('y2'));
+      if (!isNaN(x1) && !isNaN(y1)) {
+        lifelines.push({ x: (x1 + x2) / 2, y0: Math.min(y1, y2), y1: Math.max(y1, y2) });
+      }
+    });
+
+    /* 标签是否压到生命线：竖线与标签矩形相交 */
+    const hitsLifeline = (x, y, w, h) => lifelines.some(l =>
+      l.x >= x - 3 && l.x <= x + w + 3 &&
+      l.y0 < y + h && l.y1 > y);
+    svg.querySelectorAll('.arch-initial').forEach(el => {
+      const cx = parseFloat(el.getAttribute('cx'));
+      const cy = parseFloat(el.getAttribute('cy'));
+      const r = parseFloat(el.getAttribute('r')) || 7;
+      if (!isNaN(cx) && !isNaN(cy)) {
+        extraBands.push({ x: cx - r - 3, y: cy - r - 3, w: r * 2 + 6, h: r * 2 + 6 });
+      }
+    });
+
+    /* 连线路径也是禁区 —— 标签压在连线上一样是缺陷。
+       只避开节点和泳道标题，标签挪完就压线了。 */
+    const edgeSegs = Array.from(svg.querySelectorAll('.arch-edge'))
+      .flatMap(p => samplePath(p.getAttribute('d') || ''))
+      .map(([px, py]) => ({ x: px - 3, y: py - 3, w: 6, h: 6 }));
+
+    const overlaps = (a, b) =>
+      a.x < b.x + b.w && a.x + a.w > b.x &&
+      a.y < b.y + b.h && a.y + a.h > b.y;
+
+    const labelEls = Array.from(svg.querySelectorAll('.arch-elabel'));
+
+    /* 每条边的标签的理想位置：由渲染器已经算好（rect 的 x/y 属性） */
+    const items = labelEls.map((g, i) => {
+      const r = g.querySelector('rect');
+      const tx = g.querySelector('text');
+      return {
+        i, g, r, tx,
+        W: parseFloat(r.getAttribute('width')),
+        H: parseFloat(r.getAttribute('height')) || 24,
+        idealX: parseFloat(r.getAttribute('x')),
+        idealY: parseFloat(r.getAttribute('y')),
+      };
+    });
+
+    /* 主路径的序号圆点 —— 和边标签是同一类问题：
+       边中点常常正好落在节点上，圆点会压住节点标题。
+       所以它们一起参加分配，不是各算各的。 */
+    const stepEls = Array.from(svg.querySelectorAll('.arch-stepno'));
+    stepEls.forEach((g, k) => {
+      const c = g.querySelector('circle');
+      const tx = g.querySelector('text');
+      if (!c || !tx) return;
+      items.push({
+        i: items.length, g, r: c, tx,
+        isCircle: true,
+        W: 21, H: 21,
+        idealX: parseFloat(g.getAttribute('data-ix')),
+        idealY: parseFloat(g.getAttribute('data-iy')),
+      });
+    });
+
+    /* 候选槽位：横向偏移 × 纵向偏移，按「离理想位置的距离」排序 */
+    const slots = [];
+    const OFFX = [0, 0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2, 3, -3, 4, -4];
+    const OFFY = [0, 1, -1, 2, -2, 3, -3, 4, -4];
+
+    items.forEach(it => {
+      const cands = [];
+      OFFY.forEach(dy => {
+        OFFX.forEach(dx => {
+          const x = it.idealX + dx * (it.W + 8);
+          const y = it.idealY + dy * (it.H + 6);
+          cands.push({ x, y, d: Math.abs(dx) * 2 + Math.abs(dy) });
+        });
+      });
+      cands.sort((a, b) => a.d - b.d);
+      it.cands = cands;
+    });
+
+    const placed = [];
+
+    items.forEach(it => {
+      let chosen = null;
+      for (const c of it.cands) {
+        if (c.x < 2 || c.y < 2 || c.x + it.W > VW - 2 || c.y + it.H > VH - 2) continue;
+        const box = { x: c.x, y: c.y, w: it.W, h: it.H };
+        if (nodeBoxes.some(nb => overlaps(box, nb))) continue;
+        if (laneBands.some(lb => overlaps(box, lb))) continue;
+        if (hitsLifeline(box.x, box.y, box.w, box.h)) continue;
+        if (extraBands.some(eb => overlaps(box, eb))) continue;
+        if (edgeSegs.some(es => overlaps(box, es))) continue;
+        if (placed.some(pb => overlaps(box, pb))) continue;
+        chosen = c;
+        break;
+      }
+      if (!chosen) {
+        /* 实在找不到空位 —— 保留原位，交给审计报告 */
+        chosen = { x: it.idealX, y: it.idealY };
+      }
+      if (it.isCircle) {
+        it.r.setAttribute('cx', chosen.x + it.W / 2);
+        it.r.setAttribute('cy', chosen.y + it.H / 2);
+        it.tx.setAttribute('x', chosen.x + it.W / 2);
+        it.tx.setAttribute('y', chosen.y + it.H / 2 + 4);
+      } else {
+        it.r.setAttribute('x', chosen.x);
+        it.r.setAttribute('y', chosen.y);
+        it.tx.setAttribute('x', chosen.x + it.W / 2);
+        it.tx.setAttribute('y', chosen.y + 16.5);
+      }
+      placed.push({ x: chosen.x, y: chosen.y, w: it.W, h: it.H });
+    });
+  }
+
+  /* ============================================================
+     几何自检：标签框是否与任何连线相交？
+     ------------------------------------------------------------
+     这是排版质量的第一道自动化检查 —— 比目视可靠。
+     结果挂到 window.__courseFigAudit，浏览器端或离线都能读。
+     ============================================================ */
+  function auditFigure(container, fig) {
+    const svg = container.querySelector('.course-svg');
+    if (!svg) return null;
+
+    const problems = [];
+
+    /* 1. 标签框 vs 连线路径 */
+    const labels = Array.from(svg.querySelectorAll('.arch-elabel rect'));
+    const paths = Array.from(svg.querySelectorAll('.arch-edge'));
+    const nodeBoxes = Array.from(svg.querySelectorAll('.arch-node .arch-box'));
+
+    /* 泳道标题的文字带 —— 标签压到分区标题上，肉眼很明显，
+       但之前的审计只查 label×node，查不到它。这里补上。 */
+    const laneTitleBands = Array.from(
+      svg.querySelectorAll('.arch-lane-title, .lane-title, .arch-lane text'))
+      .map(el => {
+        const b = el.getBoundingClientRect();
+        const sb = svg.getBoundingClientRect();
+        const vb = svg.getAttribute('viewBox').split(/[ ,]+/).map(Number);
+        const sc = sb.width / vb[2] || 1;
+        return { x: (b.x - sb.x) / sc, y: (b.y - sb.y) / sc,
+                 w: b.width / sc, h: b.height / sc,
+                 txt: (el.textContent || '').trim().slice(0, 24) };
+      })
+      .filter(b => b.w > 0 && b.h > 0);
+
+    /* ────────────────────────────────────────────────────────────
+       全部在 viewBox 坐标里量。
+
+       之前用的是 getBoundingClientRect()（屏幕像素），而避让器改的是
+       SVG 的 x/y 属性（viewBox 单位）。两者是不同坐标系：屏幕上量到的是
+       **旧位置**，于是避让器明明避开了，审计却读出 9 处重叠并报 0。
+       scale=0.9 的时候偏移小到看不出来 —— 这类 bug 最坏的地方
+       就是「差一点发现不了」。
+       ──────────────────────────────────────────────────────────── */
+    const rectOf = el => {
+      const x = parseFloat(el.getAttribute('x'));
+      const y = parseFloat(el.getAttribute('y'));
+      const w = parseFloat(el.getAttribute('width'));
+      const h = parseFloat(el.getAttribute('height'));
+      if (!isNaN(x) && !isNaN(y) && !isNaN(w) && !isNaN(h)) {
+        return { x, y, w, h };
+      }
+      const b = el.getBoundingClientRect();
+      return { x: b.x, y: b.y, w: b.width, h: b.height };
+    };
+
+    labels.forEach((lr, li) => {
+      const lb = rectOf(lr);
+
+      /* 1a. 标签 vs 泳道标题 */
+      laneTitleBands.forEach(lt => {
+        if (lb.x < lt.x + lt.w && lb.x + lb.w > lt.x &&
+            lb.y < lt.y + lt.h && lb.y + lb.h > lt.y) {
+          problems.push({
+            type: 'label_on_lane_title',
+            label: (lr.textContent || '').trim().slice(0, 20),
+            detail: 'label overlaps lane title: ' + lt.txt,
+          });
+        }
+      });
+      const txt = lr.parentElement.querySelector('text');
+      const label = txt ? txt.textContent : ('#' + li);
+
+      /* 标签框内不应有线 */
+      paths.forEach(p => {
+        const d = p.getAttribute('d') || '';
+        /* 取路径上的采样点，落在标签框内即算相交 */
+        const pts = samplePath(d);
+        for (const [px, py] of pts) {
+          if (px >= lb.x && px <= lb.x + lb.w && py >= lb.y && py <= lb.y + lb.h) {
+            problems.push({ type: 'label_on_edge', label, detail: d.slice(0, 40) });
+            return;
+          }
+        }
+      });
+
+      /* 标签框不应压住生命线 / 初始标记 ——
+         新图种特有的禁区。审计不查的话，避让器一旦失效
+         这里就是静默的盲区。 */
+      /* 生命线：竖线与标签矩形相交才算压线。
+         标签跨过**上方或下方**的生命线不算 —— 那是别的时点的消息。
+         （整条线当矩形会误报：标签在任何位置都"在"它里面。） */
+      Array.from(svg.querySelectorAll('.arch-lifeline')).forEach(el => {
+        const lx = (parseFloat(el.getAttribute('x1')) + parseFloat(el.getAttribute('x2'))) / 2;
+        const ly0 = Math.min(parseFloat(el.getAttribute('y1')), parseFloat(el.getAttribute('y2')));
+        const ly1 = Math.max(parseFloat(el.getAttribute('y1')), parseFloat(el.getAttribute('y2')));
+        if (lx >= lb.x - 3 && lx <= lb.x + lb.w + 3 &&
+            ly0 < lb.y + lb.h && ly1 > lb.y) {
+          problems.push({ type: 'label_on_mark', label,
+                          detail: 'label overlaps lifeline' });
+        }
+      });
+
+      /* 初始状态标记（小圆）—— 是个真正的矩形禁区 */
+      Array.from(svg.querySelectorAll('.arch-initial')).forEach(el => {
+        const cx = parseFloat(el.getAttribute('cx'));
+        const cy = parseFloat(el.getAttribute('cy'));
+        const r = parseFloat(el.getAttribute('r')) || 7;
+        if (lb.x < cx + r + 3 && lb.x + lb.w > cx - r - 3 &&
+            lb.y < cy + r + 3 && lb.y + lb.h > cy - r - 3) {
+          problems.push({ type: 'label_on_mark', label,
+                          detail: 'label overlaps initial marker' });
+        }
+      });
+
+      /* 标签框不应压住节点 */
+      nodeBoxes.forEach(nb => {
+        const b = rectOf(nb);
+        const overlap = lb.x < b.x + b.w && lb.x + lb.w > b.x &&
+                        lb.y < b.y + b.h && lb.y + lb.h > b.y;
+        if (overlap) {
+          problems.push({ type: 'label_over_node', label });
+        }
+      });
+
+      /* 1b. 标签之间也不应互相压住 ——
+         这是第三个盲点。前两个（lane title、node）补上之后，
+         审计依然报 0，而四张图里其实有二十处标签重叠。 */
+      for (let lj = li + 1; lj < labels.length; lj++) {
+        const ob = rectOf(labels[lj]);
+        const ox = Math.min(lb.x + lb.w, ob.x + ob.w) - Math.max(lb.x, ob.x);
+        const oy = Math.min(lb.y + lb.h, ob.y + ob.h) - Math.max(lb.y, ob.y);
+        if (ox > 2 && oy > 2) {
+          const ot = labels[lj].parentElement.querySelector('text');
+          problems.push({
+            type: 'label_over_label',
+            label,
+            detail: (ot ? ot.textContent : '#' + lj).trim().slice(0, 20),
+          });
+        }
+      }
+    });
+
+    /* 1c. 主路径的序号圆点 vs 节点 / 标签
+       圆点和边标签是同一类东西 —— 都得找空位。
+       之前它不在审计范围内，所以压住节点标题也没人报。 */
+    const stepCircles = Array.from(svg.querySelectorAll('.arch-stepno circle'));
+    stepCircles.forEach(c => {
+      const cx = parseFloat(c.getAttribute('cx'));
+      const cy = parseFloat(c.getAttribute('cy'));
+      const R = parseFloat(c.getAttribute('r')) || 10.5;
+      const box = { x: cx - R, y: cy - R, w: R * 2, h: R * 2 };
+      const num = c.parentElement.getAttribute('data-stepno');
+      nodeBoxes.forEach(nb => {
+        const b = rectOf(nb);
+        if (box.x < b.x + b.w && box.x + box.w > b.x &&
+            box.y < b.y + b.h && box.y + box.h > b.y) {
+          problems.push({ type: 'stepno_over_node', label: num });
+        }
+      });
+      labels.forEach(lr => {
+        const lb = rectOf(lr);
+        if (box.x < lb.x + lb.w && box.x + box.w > lb.x &&
+            box.y < lb.y + lb.h && box.y + box.h > lb.y) {
+          problems.push({ type: 'stepno_over_label', label: num });
+        }
+      });
+    });
+
+    /* 2. 节点框之间不应重叠 */
+    for (let i = 0; i < nodeBoxes.length; i++) {
+      for (let j = i + 1; j < nodeBoxes.length; j++) {
+        const a = rectOf(nodeBoxes[i]), b = rectOf(nodeBoxes[j]);
+        const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+        const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+        if (ox > 2 && oy > 2) {
+          problems.push({ type: 'node_overlap',
+            detail: (nodeBoxes[i].parentElement.getAttribute('data-id') || '?') +
+                     ' × ' + (nodeBoxes[j].parentElement.getAttribute('data-id') || '?') });
+        }
+      }
+    }
+
+    /* 3. 画布溢出 */
+    const vb = svg.getAttribute('viewBox').split(/[ ,]+/).map(Number);
+    const sb = rectOf(svg);
+    const scale = sb.width / vb[2];
+    const over = [];
+    nodeBoxes.forEach(nb => {
+      const b = rectOf(nb);
+      const x0 = (b.x - sb.x) / scale + vb[0];
+      const y0 = (b.y - sb.y) / scale + vb[1];
+      if (x0 < vb[0] - 1 || y0 < vb[1] - 1 ||
+          x0 + b.width / scale > vb[0] + vb[2] + 1 ||
+          y0 + b.height / scale > vb[1] + vb[3] + 1) {
+        over.push(nb.parentElement.getAttribute('data-id'));
+      }
+    });
+    if (over.length) {
+      problems.push({ type: 'canvas_overflow', detail: over.join(',') });
+    }
+
+    return { figure: fig.id, problems };
+  }
+
+  /* 从 path 的 d 里采样点（M/L/Z），够用即可 */
+  function samplePath(d) {
+    const pts = [];
+    const nums = d.match(/-?\d+(\.\d+)?/g);
+    if (!nums) return pts;
+    const v = nums.map(Number);
+    /* 简化：M/L 交替取点对 */
+    for (let i = 0; i + 1 < v.length; i += 2) {
+      pts.push([v[i], v[i + 1]]);
+    }
+    return pts;
+  }
+
+  /* ============================================================
+     详情侧栏
+     ============================================================ */
+  let panel, scrim, lastFocus;
+
+  function ensurePanel() {
+    if (panel) return;
+    panel = document.createElement('aside');
+    panel.className = 'detail-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'false');
+    panel.innerHTML =
+      '<button class="dp-close" aria-label="关闭详情">&times;</button>' +
+      '<header><div class="dp-title"></div><div class="dp-sub"></div></header>' +
+      '<div class="dp-body"></div>';
+    scrim = document.createElement('div');
+    scrim.className = 'scrim';
+    document.body.appendChild(scrim);
+    document.body.appendChild(panel);
+    panel.querySelector('.dp-close').addEventListener('click', closePanel);
+    scrim.addEventListener('click', closePanel);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && panel.classList.contains('open')) closePanel();
+    });
+  }
+
+  function closePanel() {
+    if (!panel) return;
+    panel.classList.remove('open');
+    scrim.classList.remove('open');
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+
+  function openDetail(detail, trigger) {
+    ensurePanel();
+    lastFocus = trigger || null;
+    panel.querySelector('.dp-title').textContent = detail.title || '';
+    panel.querySelector('.dp-sub').textContent = detail.sub || '';
+    const body = panel.querySelector('.dp-body');
+    body.innerHTML = '';
+
+    /* 两种正文格式都支持：
+       - fields: [["标签", "内容"], ...]  —— 结构化的键值对
+       - body:   "一段长文本"            —— 自由段落
+
+       只支持 fields 的时候，长文本只能被拆成一堆单键的 fields，
+       写起来啰嗦，而且新图种（时序/状态/对比）天然更适合 body。
+       两种都渲染，fields 在前、body 在后。 */
+    (detail.fields || []).forEach(f => {
+      const wrap = document.createElement('dl');
+      wrap.className = 'dp-field';
+      const dt = document.createElement('dt');
+      dt.textContent = f[0];
+      const dd = document.createElement('dd');
+      dd.innerHTML = f[1];
+      wrap.appendChild(dt); wrap.appendChild(dd);
+      body.appendChild(wrap);
+    });
+
+    if (detail.body) {
+      const div = document.createElement('div');
+      div.className = 'dp-text';
+      /* 段落：空行分段，段内换行用 <br> */
+      div.innerHTML = String(detail.body)
+        .split(/\n\s*\n/)
+        .map(par => '<p>' + par.replace(/\n/g, '<br>') + '</p>')
+        .join('');
+      body.appendChild(div);
+    }
+    panel.classList.add('open');
+    scrim.classList.add('open');
+    panel.querySelector('.dp-close').focus();
+  }
+
+  /* ============================================================
+     挂载
+     ============================================================ */
+  function mount(container, fig) {
+    /* 幂等标记：autoMount 可能被调用两次 ——
+       引擎自己在 DOMContentLoaded 时调一次，页面底部又显式调一次。
+       两次都重建 SVG，于是播放器变成两套，上面那套还指向已被
+       remove 的游离 SVG，点了没反应。
+
+       标记放在容器上（不是 fig 上），因为同一张图可能被渲染到
+       多个容器里 —— 每个容器都应该独立挂载一次。 */
+    container.dataset.mounted = '1';
+
+    const old = container.querySelector('.course-svg');
+    if (old) old.remove();
+    const legend = container.querySelector('.arch-legend');
+    if (legend) legend.remove();
+
+    /* 播放器也要清掉。
+       旧 SVG 被 remove 时，SVG 里的 [data-step] 元素一起消失，
+       但 .stepper 是 SVG **外面**的一个 div —— 它留在容器里。
+       第二次 mount 又建一个新的，于是容器里有两个播放器：
+       旧的那个仍然能改自己的计数，但它 apply() 里捕获的 svg
+       已经被 remove 掉了，所以点按钮数字在变、图却不动 ——
+       一个看起来完全正常、实际失效的控件。
+
+       教训：凡是 mount 生成的、**不在 .course-svg 里面**的兄弟节点，
+       都要在这里一并清理。只 remove SVG 是不够的。 */
+    container.querySelectorAll('.stepper').forEach(el => el.remove());
+
+    /* 新图种（时序 / 状态流转 / 对比）有自己的渲染器 ——
+       它们的几何模型和节点-连线图不同，塞进 renderSVG 会让那套
+       1000 行逻辑里长出第二种模型，以后改一处忘一处。
+       但渲染之外的一切（侧栏、悬停高亮、碰撞审计）全部复用，
+       所以新图种自动进入已有的质量门禁。 */
+    const custom = global.CourseFigRender && global.CourseFigRender(fig);
+    container.insertAdjacentHTML('afterbegin',
+      custom || renderSVG(fig));
+
+    /* 图例插在 SVG 之后、caption 之前 —— 无论 caption 在哪都能对上 */
+    const svg0 = container.querySelector('.course-svg');
+    if (svg0) {
+      svg0.insertAdjacentHTML('afterend', renderLegend(fig));
+    }
+
+    const svg = container.querySelector('.course-svg');
+    const nodes = svg.querySelectorAll('.arch-node');
+    const edges = svg.querySelectorAll('.arch-edge');
+
+    const reset = () => {
+      nodes.forEach(n => n.classList.remove('dim', 'hot'));
+      edges.forEach(e => e.classList.remove('dim', 'hot'));
+    };
+
+    const focusOn = id => {
+      reset();
+      const link = fig.edges || [];
+      nodes.forEach(n => {
+        const nid = n.getAttribute('data-id');
+        if (nid === id) { n.classList.add('hot'); return; }
+        const connected = link.some(e =>
+          (e.from === id && e.to === nid) || (e.to === id && e.from === nid));
+        if (!connected) n.classList.add('dim');
+      });
+      edges.forEach(el => {
+        const f = el.getAttribute('data-from');
+        const t = el.getAttribute('data-to');
+        if ((f === id && t) || (t === id && f)) el.classList.add('hot');
+        else el.classList.add('dim');
+      });
+    };
+
+    nodes.forEach(g => {
+      const id = g.getAttribute('data-id');
+      const open = () => {
+        const d = (fig.details || {})[id];
+        /* 没有说明时也要打开面板 —— 但内容要说清楚「这里没有说明」，
+           而不是留着上一个节点的文字。
+           静默不做事是最坏的一种：界面看起来正常，内容却是错的。 */
+        if (d) openDetail(d, g);
+        else openDetail({
+          title: (g.querySelector('text') || {}).textContent || id,
+          sub: '（这个节点还没有单独的说明）',
+          body: '本节点在图上出现是为了说明它在链路中的位置，' +
+                '但课程正文没有为它单独展开。\n\n' +
+                '如果想了解它，去正文里对应的章节；' +
+                '也可以在图上悬停，看它和其它节点的关系。'
+        }, g);
+      };
+      g.addEventListener('click', open);
+      g.addEventListener('mouseenter', () => focusOn(id));
+      g.addEventListener('focus', () => focusOn(id));
+      g.addEventListener('mouseleave', reset);
+      g.addEventListener('blur', reset);
+      g.addEventListener('keydown', ev => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
+      });
+    });
+    svg.addEventListener('mouseleave', reset);
+
+    buildStepper(fig, container);
+
+    /* 布局完成后：先做一次避让扫描，再审计。
+       等字体就绪 —— 否则 measureLabel 用的是回退字体的宽度，
+       字体换上后标签实际变宽，重叠就出现了。
+       这也是「同一份图重复加载得到不同结果」的来源之一。 */
+    const runAudit = () => {
+      /* 这里的任何异常都会静默地废掉整个审计门禁 ——
+         曾经真的发生过：resolveCollisions 引用了一个不在作用域里的变量，
+         抛 ReferenceError，审计结果停在 undefined，
+         而页面看起来完全正常。失败必须响，不能哑。 */
+      let count = -1;
+      try {
+        resolveCollisions(container, fig);
+        const a = auditFigure(container, fig);
+        const arr = window.__courseFigAudit || (window.__courseFigAudit = []);
+        /* 重跑时**替换**而不是追加 —— 否则同一张图会在数组里出现两次，
+           「图数」和「问题总数」都会翻倍。 */
+        const at = arr.findIndex(x => x && x.figure === a.figure);
+        if (at >= 0) arr[at] = a; else arr.push(a);
+        count = a.problems.length;
+      } catch (err) {
+        console.error('[course-diagram] 布局审计失败:', err);
+        const arr = window.__courseFigAudit || (window.__courseFigAudit = []);
+        const bad = {
+          figure: (fig && fig.id) || 'unknown',
+          problems: [{ type: 'audit_crashed', detail: String(err && err.message || err) }],
+        };
+        const at = arr.findIndex(x => x && x.figure === bad.figure);
+        if (at >= 0) arr[at] = bad; else arr.push(bad);
+        count = 1;
+      }
+      /* -1 = 审计根本没跑成。null 会让读它的人以为「0 个问题」，
+         而实际上什么都没检查过 —— 这正是当初那个 bug 藏了这么久的原因。 */
+      container.setAttribute('data-audit-problems', String(count));
+    };
+
+    setTimeout(() => {
+      runAudit();
+      /* 字体换上后重跑一次 —— 那时标签宽度才是最终值 */
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => setTimeout(runAudit, 30)).catch(() => {});
+      }
+    }, 60);
+  }
+
+  /* ── 视口变化 → 重跑审计 ──
+     审计结果会随缩放变化（viewBox 是固定的，但屏幕像素不是），
+     所以视口变了要重算。防抖，避免拖动窗口时狂跑。 */
+  let resizeTimer = null;
+  function scheduleReAudit() {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      Object.keys(global.COURSE_FIGURES || {}).forEach(id => {
+        const el = document.querySelector('.course-diagram[data-fig="' + id + '"]');
+        if (!el) return;
+        const fig = global.COURSE_FIGURES[id];
+        try {
+          resolveCollisions(el, fig);
+          const a = auditFigure(el, fig);
+          const arr = global.__courseFigAudit || (global.__courseFigAudit = []);
+          const i = arr.findIndex(x => x && x.figure === id);
+          if (i >= 0) arr[i] = a; else arr.push(a);
+          el.setAttribute('data-audit-problems', String(a.problems.length));
+        } catch (err) {
+          console.error('[course-diagram] 复审失败:', err);
+        }
+      });
+    }, 220);
+  }
+  global.addEventListener('resize', scheduleReAudit);
+
+  /* ── 页面自动挂载：<div class="course-diagram" data-fig="id"> ── */
+  function autoMount(root) {
+    const scope = root || document;
+    scope.querySelectorAll('.course-diagram').forEach(el => {
+      const id = el.getAttribute('data-fig');
+      const fig = (global.COURSE_FIGURES || {})[id];
+      if (!fig) {
+        console.warn('[course-diagram] 找不到图数据:', id);
+        return;
+      }
+      /* 已经挂载过就跳过 —— autoMount 会被调用不止一次，
+         每次都重建会把上一套交互控件留在页面上变成死 UI。 */
+      if (el.dataset.mounted === '1') return;
+      mount(el, fig);
+    });
+  }
+
+  /* ============================================================
+     逐步展开播放器
+     ------------------------------------------------------------
+     机制：每个带 data-step 的节点/边，只在当前步（或之后）可见。
+     第 1 步只显示第 1 步的东西，播放器前进时逐步补齐。
+     ============================================================ */
+  function buildStepper(fig, container) {
+    if (!fig.steps || !fig.steps.length) return;
+
+    const total = fig.steps.length;
+    const bar = document.createElement('div');
+    bar.className = 'stepper';
+    bar.innerHTML =
+      '<button class="st-btn" data-dir="-1" aria-label="上一步">&#8592;</button>' +
+      '<button class="st-btn play" data-play aria-label="播放">&#9654;</button>' +
+      '<input type="range" min="1" max="' + total + '" value="' + total + '" ' +
+      'aria-label="步骤进度">' +
+      '<button class="st-btn" data-dir="1" aria-label="下一步">&#8594;</button>' +
+      '<span class="st-count"><b>1</b>/' + total + '</span>' +
+      '<ol class="st-cap"></ol>';
+
+    const ol = bar.querySelector('.st-cap');
+    fig.steps.forEach((s, i) => {
+      const li = document.createElement('li');
+      li.dataset.n = String(s.n != null ? s.n : i + 1);
+      li.textContent = s.caption;
+      ol.appendChild(li);
+    });
+
+    const svg = container.querySelector('.course-svg');
+    const range = bar.querySelector('input[type=range]');
+    const count = bar.querySelector('.st-count b');
+    const caps = Array.from(ol.children);
+    let cur = total;
+    let timer = null;
+
+    function apply(step) {
+      cur = Math.max(1, Math.min(total, step));
+      range.value = cur;
+      count.textContent = cur;
+      caps.forEach((li, i) => {
+        li.classList.toggle('on', i === cur - 1);
+      });
+      svg.querySelectorAll('[data-step]').forEach(el => {
+        const s = parseInt(el.getAttribute('data-step'), 10);
+        el.classList.toggle('step-on', s <= cur);
+        el.classList.toggle('step-cur', s === cur);
+      });
+      svg.classList.toggle('stepping', true);
+    }
+
+    bar.querySelector('[data-dir="-1"]').addEventListener('click', () => apply(cur - 1));
+    bar.querySelector('[data-dir="1"]').addEventListener('click', () => apply(cur + 1));
+    range.addEventListener('input', () => apply(parseInt(range.value, 10)));
+
+    const playBtn = bar.querySelector('[data-play]');
+    playBtn.addEventListener('click', () => {
+      if (timer) {
+        clearInterval(timer); timer = null;
+        playBtn.innerHTML = '&#9654;';
+        return;
+      }
+      if (cur >= total) apply(1);
+      playBtn.innerHTML = '&#10073;&#10073;';
+      timer = setInterval(() => {
+        if (cur >= total) {
+          clearInterval(timer); timer = null;
+          playBtn.innerHTML = '&#9654;';
+          return;
+        }
+        apply(cur + 1);
+      }, 1600);
+    });
+
+    container.insertAdjacentHTML('beforeend', '');
+    container.appendChild(bar);
+    apply(total);
+  }
+
+  /* 审计数组从页面加载就存在 —— 读它的人不该靠「如果成功的话」来判断 */
+  global.__courseFigAudit = global.__courseFigAudit || [];
+
+  global.CourseDiagram = { mount, autoMount, renderSVG, renderLegend,
+                            buildStepper, auditFigure, resolveCollisions, NODE_KINDS, EDGE_KINDS };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => autoMount());
+  } else {
+    autoMount();
+  }
+})(window);
+
+
+/* ============================================================================
+   course-diagram-seq.js —— 时序图 / 状态流转图 / 对比图 渲染器
+
+   为什么单独一个文件：
+   主引擎（course-diagram.js）的 renderSVG 是按「节点-连线」写的，
+   把时序图塞进去会让那套 1000 多行的逻辑里长出第二种几何模型，
+   以后改一处忘一处 —— 和当初两个构建器各写一套锚点解析是同一种病。
+
+   所以新图种独立渲染，但**复用主引擎的类名约定**：
+     .arch-node / .arch-box / .arch-edge / .arch-elabel / .arch-lane
+   这样 auditFigure() 不用改一行就能审计新图种 ——
+   节点重叠、标签压线、标签压标签、标签压泳道标题，全都会被查出来。
+   这是「让新图种自动进入已有质量门禁」的关键。
+
+   三种图种：
+     sequence —— 时序图：生命线 + 消息箭头 + 时间轴
+     state    —— 状态流转图：状态节点 + 迁移箭头 + 守卫条件
+     compare  —— 对比图：两条路径并列 + 分叉点
+
+   数据格式见 references/figure-data.md。
+   ========================================================================== */
+(function (global) {
+  'use strict';
+
+  const esc = s => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+  /* ── 配色：沿用主引擎的语义色 ──
+     同一个概念在不同图种里必须同色，否则读者要在脑子里做一次翻译。
+     这里刻意不复制主引擎的 NODE_KINDS（避免第二份真值），
+     而是从全局取；取不到时退到一个中性的默认表。 */
+  const FALLBACK_NODE = {
+    proc:   { bg: '#eef2f7', stroke: '#8a97a8', label: '进程 / 容器' },
+    call:   { bg: '#e4effc', stroke: '#0b62d0', label: 'App 进程内组件' },
+    thread: { bg: '#fbeaf3', stroke: '#a8386e', label: '线程' },
+    buffer: { bg: '#e3f5e9', stroke: '#16713b', label: '缓冲 / 数据' },
+    gpu:    { bg: '#fff4d6', stroke: '#8a5b00', label: 'GPU / 图形库' },
+    hal:    { bg: '#f0e8fb', stroke: '#6b3fa0', label: 'HAL / 接口边界' },
+    remote: { bg: '#e0f2f7', stroke: '#0d6a8a', label: '系统服务进程' },
+    hw:     { bg: '#f4ece4', stroke: '#8a5a2b', label: '硬件 / 内核' },
+  };
+  const FALLBACK_EDGE = {
+    call:   { stroke: '#0b62d0', label: '调用（同线程）',       dash: null },
+    async:  { stroke: '#a8386e', label: '跨线程提交',           dash: '9 5' },
+    binder: { stroke: '#0d6a8a', label: 'Binder IPC（跨进程）', dash: '14 5 3 5' },
+    hal:    { stroke: '#6b3fa0', label: 'HAL / 内核接口调用',   dash: '2 3' },
+    buffer: { stroke: '#16713b', label: 'Buffer 传递',         dash: '7 4' },
+    fence:  { stroke: '#2c6b34', label: 'Fence 同步信号',      dash: '2 4' },
+  };
+
+  const NODE_KINDS = (global.COURSE_NODE_KINDS) || FALLBACK_NODE;
+  const EDGE_KINDS = (global.COURSE_EDGE_KINDS) || FALLBACK_EDGE;
+
+  /* 主引擎把 NODE_KINDS / EDGE_KINDS 挂在 window 上吗？
+     不一定 —— 公开的 API 只有 mount / autoMount / renderSVG 之类。
+     如果拿不到，就用上面的兜底表；两者颜色一致，不会造成困扰。 */
+  function kinds() {
+    const nk = global.COURSE_NODE_KINDS || NODE_KINDS;
+    const ek = global.COURSE_EDGE_KINDS || EDGE_KINDS;
+    return { nk, ek };
+  }
+
+  /* ── 公共工具 ── */
+
+  function markerDefs(fig, ek) {
+    return Object.keys(ek).map(k => `
+      <marker id="ah-${esc(fig.id)}-${k}" viewBox="0 0 12 12" refX="11" refY="6"
+              markerWidth="9" markerHeight="9" orient="auto-start-reverse"
+              markerUnits="strokeWidth">
+        <path d="M1,1 L11,6 L1,11 z" fill="${ek[k].stroke}"/>
+      </marker>`).join('');
+  }
+
+  /* 粗略文本宽度 —— 中文按全宽算，ASCII 按 0.6 字宽算。
+     主引擎用 measureLabel 精确测量（依赖 DOM），这里是估算，
+     用于给状态/生命线标签预留空间。 */
+  function textW(s, fs) {
+    let w = 0;
+    for (const ch of String(s || '')) {
+      w += (ch.charCodeAt(0) > 0x2e80) ? fs : fs * 0.6;
+    }
+    return w;
+  }
+
+
+  /* ── 标签宽度上限 ────────────────────────────────────────────
+     时序图上很容易出现超长标签（一个方法名 + 一句解释）。
+     标签一旦比两个参与者之间的间距还宽，就必然压到
+     下一条生命线 —— 而且避让器救不了：
+     它只能水平偏移有限几个身位，躲不出那条线。
+
+     所以在渲染阶段就把标签截到可用宽度，
+     完整文本放进 <title>，鼠标悬停能看到，
+     节点侧栏里也有完整说明。 */
+  const MAX_LBL_W = 190;
+
+  function fitLabel(text) {
+    const s = String(text == null ? '' : text);
+    if (textW(s, 14) + 16 <= MAX_LBL_W) return { text: s, full: s, cut: false };
+    /* 逐字裁到刚好塞下 */
+    let out = '';
+    for (const ch of s) {
+      if (textW(out + ch + '…', 14) + 16 > MAX_LBL_W) break;
+      out += ch;
+    }
+    return { text: out + '…', full: s, cut: true };
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+     时序图
+     ──────────────────────────────────────────────────────────────
+     参与者（participants）横排在顶部，每条生命线垂直向下。
+     消息（messages）按 order 依次画，y 由消息的序号决定。
+
+       {
+         "type": "sequence",
+         "participants": [
+           {"id":"ui", "title":"UI 线程", "sub":"ViewRootImpl", "kind":"thread"},
+           {"id":"rt", "title":"RenderThread", "kind":"thread"}
+         ],
+         "messages": [
+           {"from":"ui", "to":"rt", "label":"syncAndDrawFrame", "kind":"async"},
+           {"from":"rt", "to":"ui", "label":"返回 syncResult", "kind":"call", "note":"同步返回"}
+         ],
+         "selfCalls": [{"id":"ui", "label":"performDraw", "y":120}]
+       }
+     ══════════════════════════════════════════════════════════════ */
+  function renderSequence(fig) {
+    const W = fig.width || 1100;
+    const H = fig.height || 520;
+    const { nk, ek } = kinds();
+    const parts = fig.participants || [];
+    const byId = {};
+    parts.forEach(p => { byId[p.id] = p; });
+
+    const headH = 54;           // 参与者头部高度
+    const top = 96;             // 第一条消息的 y
+    const rowH = fig.rowHeight || 62;
+
+    let s = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}"
+         role="img" aria-label="${esc(fig.title || '时序图')}"
+         class="course-svg" data-fig="${esc(fig.id)}" data-figtype="sequence">
+      <defs>${markerDefs(fig, ek)}</defs>`;
+
+    /* 泳道背景（可选） */
+    (fig.lanes || []).forEach(l => {
+      const label = l[0], x = l[1], y = l[2], w = l[3], h = l[4];
+      s += `<g class="arch-lane">
+        <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12"
+              fill="#f4f6f8" stroke="#a8b2bf" stroke-width="1.2" stroke-dasharray="7 5"/>
+        <text class="arch-lane-title" x="${x + 18}" y="${y + 26}" fill="#2b3542"
+              font-family="var(--font-mono)" font-size="15" font-weight="800"
+              letter-spacing=".05em">${esc(label)}</text>
+      </g>`;
+    });
+
+    /* 参与者生命线 —— 先画，压在消息下面 */
+    parts.forEach(p => {
+      const k = nk[p.kind] || nk.call || FALLBACK_NODE.call;
+      const pw = p.w || Math.max(130, textW(p.title, 15) + 34);
+      const ph = p.h || 44;
+      const px = p.x;
+      /* role/tabindex 只在该节点**确实有说明**时才声明。
+         声明了却点不出东西，等于骗辅助技术 —— 键盘用户 Tab 到这里，
+         以为能看说明，回车却只得到一句「没有单独的说明」。
+         主引擎已经是这个规则，这里三处要统一。 */
+      const pHasDetail = !!(fig.details && fig.details[p.id]);
+      s += `<g class="arch-node${pHasDetail ? '' : ' no-detail'}" data-id="${esc(p.id)}" data-kind="${esc(p.kind || 'call')}"
+             ${pHasDetail ? 'tabindex="0" role="button"' : ''}
+             aria-label="${esc(p.title || p.id)}${pHasDetail ? '，按回车查看详细说明' : '，暂无详细说明'}">
+        <rect class="arch-box" x="${px}" y="20" width="${pw}" height="${ph}" rx="10"
+              fill="${k.bg}" stroke="${k.stroke}" stroke-width="1.8"/>
+        <text x="${px + pw / 2}" y="${20 + (p.sub ? ph / 2 - 4 : ph / 2 + 5)}"
+              text-anchor="middle" fill="#1d2733"
+              font-family="var(--font-body)" font-size="15" font-weight="700">${esc(p.title || p.id)}</text>
+        ${p.sub ? `<text x="${px + pw / 2}" y="${20 + ph / 2 + 15}" text-anchor="middle"
+              fill="#5f6b78" font-family="var(--font-body)" font-size="13">${esc(p.sub)}</text>` : ''}
+      </g>
+      <line class="arch-lifeline" x1="${px + pw / 2}" y1="${20 + ph}" x2="${px + pw / 2}"
+            y2="${H - 24}" stroke="${k.stroke}" stroke-width="1.4" stroke-dasharray="4 5"
+            opacity=".55"/>`;
+    });
+
+    /* 消息 —— 按 order 排序，逐条往下 */
+    const msgs = (fig.messages || []).slice().sort((a, b) =>
+      (a.order || 0) - (b.order || 0));
+    let row = 0;
+
+    msgs.forEach(m => {
+      const a = byId[m.from], b = byId[m.to];
+      if (!a || !b) return;
+      row++;
+      const y = (m.y != null) ? m.y : (top + (row - 1) * rowH);
+      const aw = a.w || Math.max(130, textW(a.title, 15) + 34);
+      const bw = b.w || Math.max(130, textW(b.title, 15) + 34);
+      const x1 = a.x + aw / 2;
+      const x2 = b.x + bw / 2;
+      const kind = ek[m.kind] ? m.kind : 'call';
+      const col = ek[kind].stroke;
+      const dash = ek[kind].dash ? ` stroke-dasharray="${ek[kind].dash}"` : '';
+
+      /* 自调用：画一个小回环 */
+      if (m.from === m.to) {
+        const w = 46, h = 34;
+        s += `<path class="arch-edge" data-from="${esc(m.from)}" data-to="${esc(m.to)}"
+               d="M${x1},${y} h${w} v${h} h${-w}" fill="none" stroke="${col}"
+               stroke-width="2.2"${dash} marker-end="url(#ah-${esc(fig.id)}-${kind})"/>`;
+        /* 自调用标签放在回环的**上方**，与回环错开一行。
+
+           为什么不能放在同一行的右侧：
+           回环从生命线出发，如果标签横向延展，就会压到
+           下一条生命线 —— 而两个参与者之间的间距
+           （290px）常常比一个标签还窄，避让器也躲不开。
+
+           放到回环上方就没有这个问题：那一行是空的，
+           标签横向延展多远都碰不到别人。 */
+        s += labelChip(fig, m.label, x1 + w + 14, y - 14, kind, 'above');
+        return;
+      }
+
+      const dir = x2 > x1 ? 1 : -1;
+      s += `<path class="arch-edge" data-from="${esc(m.from)}" data-to="${esc(m.to)}"
+             d="M${x1},${y} L${x2},${y}" fill="none" stroke="${col}"
+             stroke-width="2.2"${dash} marker-end="url(#ah-${esc(fig.id)}-${kind})"/>`;
+
+      /* 消息标签：放在箭头上方，靠**起点一侧**而不是正中央。
+
+         正中央的问题：两个参与者挨得近时，标签宽到会横跨
+         两条生命线 —— 视觉上像是"从生命线里长出来"。
+         靠起点一侧放，标签就落在源参与者的正上方，
+         宽度再大也不会跨到别的生命线。
+
+         （碰撞审计能抓到这种压线，但避让器挪不动：
+         生命线是全高竖条，标签只能水平躲，而间距不够。
+         所以要在渲染阶段就摆对，不是指望事后修。） */
+      const lb = fitLabel(m.label);
+      const lw = textW(lb.text, 14) + 16;
+      /* 起点再往里挪 10px，避开生命线本身那条竖线 */
+      const lx = dir > 0 ? x1 + 10 : x2 - lw - 10;
+      const ly = y - 26;
+      s += `<g class="arch-elabel">
+        <rect x="${lx}" y="${ly}" width="${lw}" height="24" rx="5"
+              fill="#ffffff" stroke="${col}" stroke-width="1"/>
+        <text x="${lx + lw / 2}" y="${ly + 16.5}" text-anchor="middle" fill="#1d2733"
+              font-family="var(--font-body)" font-size="14">${esc(lb.text)}</text>
+        ${lb.cut ? `<title>${esc(lb.full)}</title>` : ''}
+      </g>`;
+    });
+
+    s += `</svg>`;
+    return s;
+  }
+
+  /* 消息标签（自调用用）
+     mode='above'：标签底边贴 y（放在回环上方）
+     mode='below'：标签顶边贴 y（放在回环下方） */
+  function labelChip(fig, label, x, y, kind, mode) {
+    if (!label) return '';
+    const lb = fitLabel(label);
+    const lw = textW(lb.text, 14) + 16;
+    const col = (EDGE_KINDS[kind] || FALLBACK_EDGE.call).stroke;
+    const top = mode === 'above' ? y - 26 : y - 12;
+    return `<g class="arch-elabel">
+      <rect x="${x}" y="${top}" width="${lw}" height="24" rx="5"
+            fill="#ffffff" stroke="${col}" stroke-width="1"/>
+      <text x="${x + lw / 2}" y="${top + 16.5}" text-anchor="middle" fill="#1d2733"
+            font-family="var(--font-body)" font-size="14">${esc(lb.text)}</text>
+      ${lb.cut ? `<title>${esc(lb.full)}</title>` : ''}
+    </g>`;
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+     状态流转图
+     ──────────────────────────────────────────────────────────────
+       {
+         "type": "state",
+         "states": [
+           {"id":"free", "x":40, "y":60, "w":150, "h":54, "title":"空闲",
+            "kind":"buffer", "sub":"slot 未被占用", "initial":true},
+           {"id":"owned", "x":40, "y":180, "w":150, "h":54, "title":"生产者持有"}
+         ],
+         "transitions": [
+           {"from":"free", "to":"owned", "label":"dequeueBuffer", "kind":"call",
+            "guard":"有空闲 slot"}
+         ]
+       }
+     ══════════════════════════════════════════════════════════════ */
+  function renderState(fig) {
+    const W = fig.width || 1100;
+    const H = fig.height || 520;
+    const { nk, ek } = kinds();
+    const byId = {};
+    (fig.states || []).forEach(n => { byId[n.id] = n; });
+
+    let s = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}"
+         role="img" aria-label="${esc(fig.title || '状态流转图')}"
+         class="course-svg" data-fig="${esc(fig.id)}" data-figtype="state">
+      <defs>${markerDefs(fig, ek)}</defs>`;
+
+    (fig.lanes || []).forEach(l => {
+      const label = l[0], x = l[1], y = l[2], w = l[3], h = l[4];
+      s += `<g class="arch-lane">
+        <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12"
+              fill="#f4f6f8" stroke="#a8b2bf" stroke-width="1.2" stroke-dasharray="7 5"/>
+        <text class="arch-lane-title" x="${x + 18}" y="${y + 26}" fill="#2b3542"
+              font-family="var(--font-mono)" font-size="15" font-weight="800"
+              letter-spacing=".05em">${esc(label)}</text>
+      </g>`;
+    });
+
+    /* 迁移箭头 —— 先画，压在节点下
+
+       路由规则：正交折线，起点和终点都在**状态框的边上**，
+       不用贝塞尔曲线糊过去。
+
+       之前用贝塞尔连两个框，结果是：起点选在框的左边缘
+       （而框在右边），线看起来"从框里长出来"；终点同理。
+       视觉模型的批评抓得很准：箭头端点不明确，读者无法追踪
+       哪条箭头连哪两个状态。
+
+       碰撞审计抓不到这类缺陷 —— 它只查「标签 vs 框」，
+       不查「箭头是否真的连到了框」。这是另一类问题：
+       **语义错位，不是重叠。** */
+    (fig.transitions || []).forEach(tr => {
+      const a = byId[tr.from], b = byId[tr.to];
+      if (!a || !b) return;
+      const kind = ek[tr.kind] ? tr.kind : 'call';
+      const col = ek[kind].stroke;
+      const dash = ek[kind].dash ? ` stroke-dasharray="${ek[kind].dash}"` : '';
+
+      const aw = a.w || 150, bw = b.w || 150;
+      const ah = a.h || 54, bh = b.h || 54;
+      const acx = a.x + aw / 2, acy = a.y + ah / 2;
+      const bcx = b.x + bw / 2, bcy = b.y + bh / 2;
+      const dx = bcx - acx, dy = bcy - acy;
+
+      let x1, y1, x2, y2, d, midX, midY;
+
+      if (Math.abs(dy) < 8) {
+        /* 同一行：从右框的右边缘出，走上方折线，进左框的左边缘。
+           —— 反向迁移（从左到右）走下方，避免两条线重叠。 */
+        const goRight = dx > 0;
+        const lane = 34;   /* 折线的抬升量 */
+        if (goRight) {
+          x1 = a.x + aw; y1 = acy;
+          x2 = b.x;      y2 = bcy;
+          const upY = Math.min(a.y, b.y) - lane;
+          d = `M${x1},${y1} L${x1 + 26},${y1} L${x1 + 26},${upY} L${x2 - 26},${upY} L${x2 - 26},${y2} L${x2},${y2}`;
+          midX = (x1 + x2) / 2; midY = upY;
+        } else {
+          x1 = a.x;      y1 = acy;
+          x2 = b.x + bw; y2 = bcy;
+          const dnY = Math.max(a.y + ah, b.y + bh) + lane;
+          d = `M${x1},${y1} L${x1 - 26},${y1} L${x1 - 26},${dnY} L${x2 + 26},${dnY} L${x2 + 26},${y2} L${x2},${y2}`;
+          midX = (x1 + x2) / 2; midY = dnY;
+        }
+      } else if (Math.abs(dx) < 8) {
+        /* 同一列：垂直连接。 */
+        const goDown = dy > 0;
+        x1 = acx; y1 = goDown ? a.y + ah : a.y;
+        x2 = bcx; y2 = goDown ? b.y : b.y + bh;
+        d = `M${x1},${y1} L${x2},${y2}`;
+        midX = acx; midY = (y1 + y2) / 2;
+      } else {
+        /* 斜向：正交折线。水平段贴着源框的边，垂直段在中列，
+           再水平进入目标框的边。 */
+        const goRight = dx > 0;
+        const goDown = dy > 0;
+        const outX = goRight ? a.x + aw : a.x;
+        const inX = goRight ? b.x : b.x + bw;
+        const colX = (outX + inX) / 2;
+        x1 = outX; y1 = acy;
+        x2 = inX;  y2 = bcy;
+        d = `M${x1},${y1} L${colX},${y1} L${colX},${y2} L${x2},${y2}`;
+        midX = colX; midY = (y1 + y2) / 2;
+      }
+
+      s += `<path class="arch-edge" data-from="${esc(tr.from)}" data-to="${esc(tr.to)}"
+             d="${d}" fill="none" stroke="${col}" stroke-width="2.2"${dash}
+             marker-end="url(#ah-${esc(fig.id)}-${kind})"/>`;
+
+      /* 标签：动作名贴着箭头中段，守卫条件另起一行小字。
+         之前把两者塞进一个长标签框，既挡住箭头路径，
+         又让标签宽度和别的标签完全不在一个节奏上。 */
+      if (tr.label) {
+        const lw = textW(tr.label, 14) + 16;
+        const lx = midX - lw / 2;
+        const ly = midY - (tr.guard ? 40 : 28);
+        s += `<g class="arch-elabel">
+          <rect x="${lx}" y="${ly}" width="${lw}" height="24" rx="5"
+                fill="#ffffff" stroke="${col}" stroke-width="1"/>
+          <text x="${lx + lw / 2}" y="${ly + 16.5}" text-anchor="middle" fill="#1d2733"
+                font-family="var(--font-body)" font-size="14">${esc(tr.label)}</text>
+        </g>`;
+      }
+      if (tr.guard) {
+        const gw = textW(tr.guard, 12.5) + 10;
+        const gx = midX - gw / 2;
+        const gy = midY - 13;
+        s += `<g class="arch-elabel">
+          <rect x="${gx}" y="${gy}" width="${gw}" height="19" rx="4"
+                fill="#f7f9fb" stroke="${col}" stroke-width=".8" stroke-dasharray="3 2"/>
+          <text x="${gx + gw / 2}" y="${gy + 13.5}" text-anchor="middle" fill="#5a6673"
+                font-family="var(--font-body)" font-size="12.5">${esc(tr.guard)}</text>
+        </g>`;
+      }
+    });
+
+    /* 图例 —— 线的颜色/线型是有含义的，不解释就等于没画。
+
+       这张图里蓝色实线是普通调用、虚线是缓冲区交接、点线是 fence、
+       另一种颜色是跨进程接口。四种线型同时出现，
+       读者不知道颜色代表什么，就只能把它们当成装饰。
+
+       教训：**编码了信息但没给解码表，读者拿到的就是噪声。**
+       凡是「同一种视觉属性承载了语义」的地方，都必须有图例。 */
+    if (fig.legend && fig.legend.length) {
+      const ly = fig.legendY || (H - 34);
+      s += `<g class="arch-legend">`;
+      let lx = fig.legendX || 40;
+      fig.legend.forEach(item => {
+        const k = ek[item.kind] || ek.call;
+        const dash = k.dash ? ` stroke-dasharray="${k.dash}"` : '';
+        /* 线段要够长、够粗 —— 图例的作用就是让读者
+           一眼分辨「实线 / 长虚线 / 点线 / 点划线」。
+           线段只有 30px 时，缩到页面实际尺寸后
+           虚实差别基本看不出来，图例就成了摆设。 */
+        const LW = 46;
+        s += `<g>
+          <line x1="${lx}" y1="${ly}" x2="${lx + LW}" y2="${ly}"
+                stroke="${k.stroke}" stroke-width="3"${dash}/>
+          <path d="M${lx + LW},${ly} l-7,-4.6 l0,9.2 z" fill="${k.stroke}"/>
+          <text x="${lx + LW + 12}" y="${ly + 5}" fill="#4d5765"
+                font-family="var(--font-body)" font-size="14">${esc(item.label)}</text>
+        </g>`;
+        lx += LW + 12 + textW(item.label, 14) + 40;
+      });
+      s += `</g>`;
+    }
+
+    /* 状态节点 */
+    (fig.states || []).forEach(n => {
+      const k = nk[n.kind] || nk.call || FALLBACK_NODE.call;
+
+      /* flag：不是一个状态，是叠加在状态之上的标志。
+         它必须**看起来就不像**平级方框 ——
+         虚线边框 + 斜纹底 + 比状态框小的字号。
+         之前 SHARED 和 FREE 并排画成同样大小的框，
+         读者第一眼就是「五个状态」，
+         而图注和正文都写着「四态 + 一个叠加标志」——
+         图形和文字打架，正好是这节课要澄清的那件事。
+
+         这类问题的教训：**文字说对了，图画错了，一样是错的。**
+         读者看图比读文字快。 */
+      if (n.kind === 'flag') {
+        const fw = n.w || 340, fh = n.h || 46;
+        const fHasDetail = !!(fig.details && fig.details[n.id]);
+        s += `<g class="arch-node arch-flag${fHasDetail ? '' : ' no-detail'}" data-id="${esc(n.id)}" data-kind="flag"
+             ${fHasDetail ? 'tabindex="0" role="button"' : ''}
+             aria-label="${esc(n.title || n.id)}${fHasDetail ? '，按回车查看详细说明' : '，暂无详细说明'}">
+          <defs>
+            <pattern id="hatch-${esc(n.id)}" width="9" height="9" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+              <rect width="9" height="9" fill="#fffdf6"/>
+              <line x1="0" y1="0" x2="0" y2="9" stroke="#e8cf94" stroke-width="1.6"/>
+            </pattern>
+          </defs>
+          <rect class="arch-box" x="${n.x}" y="${n.y}" width="${fw}" height="${fh}" rx="8"
+                fill="url(#hatch-${esc(n.id)})" stroke="#c9a253" stroke-width="1.4" stroke-dasharray="6 4"/>
+          <text x="${n.x + fw / 2}" y="${n.y + (n.sub ? fh / 2 - 4 : fh / 2 + 5)}"
+                text-anchor="middle" fill="#8a5a00"
+                font-family="var(--font-mono)" font-size="13.5" font-weight="700"
+                letter-spacing=".03em">${esc(n.title || n.id)}</text>
+          ${n.sub ? `<text x="${n.x + fw / 2}" y="${n.y + fh / 2 + 15}" text-anchor="middle"
+                fill="#9a8040" font-family="var(--font-body)" font-size="12">${esc(n.sub)}</text>` : ''}
+        </g>`;
+        return;
+      }
+
+      const isPill = (k.shape === 'pill');
+      const rx = isPill ? n.h / 2 : 10;
+      const need = textW(n.title || n.id, 16) + 26;
+      const w = Math.max(n.w || 150, need);
+      const hasDetail = !!(fig.details && fig.details[n.id]);
+      s += `<g class="arch-node${hasDetail ? '' : ' no-detail'}" data-id="${esc(n.id)}" data-kind="${esc(n.kind || 'call')}"
+             ${hasDetail ? 'tabindex="0" role="button"' : ''}
+             aria-label="${esc(n.title || n.id)}${hasDetail ? '，按回车查看详细说明' : ''}">
+        <rect class="arch-box" x="${n.x}" y="${n.y}" width="${w}" height="${n.h || 54}" rx="${rx}"
+              fill="${k.bg}" stroke="${k.stroke}" stroke-width="1.8"/>
+        <text x="${n.x + w / 2}" y="${n.y + (n.sub ? (n.h || 54) / 2 - 4 : (n.h || 54) / 2 + 5)}"
+              text-anchor="middle" fill="#1d2733"
+              font-family="var(--font-body)" font-size="16" font-weight="700">${esc(n.title || n.id)}</text>
+        ${n.sub ? `<text x="${n.x + w / 2}" y="${n.y + (n.h || 54) / 2 + 16}" text-anchor="middle"
+              fill="#5f6b78" font-family="var(--font-body)" font-size="13.5">${esc(n.sub)}</text>` : ''}
+      </g>`;
+      /* 初始状态标记 */
+      if (n.initial) {
+        s += `<circle class="arch-initial" cx="${n.x - 22}" cy="${n.y + (n.h || 54) / 2}" r="7"
+               fill="none" stroke="${k.stroke}" stroke-width="2"/>`;
+      }
+    });
+
+    s += `</svg>`;
+    return s;
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+     对比图 —— 两条路径并列
+     ──────────────────────────────────────────────────────────────
+       {
+         "type": "compare",
+         "branches": [
+           {"id":"gles", "title":"GLES 路径", "sub":"OpenGL ES 2.0",
+            "nodes":[{"id":"g1","title":"eglMakeCurrent","kind":"call"}],
+            "color":"#0b62d0"},
+           {"id":"vk", "title":"Vulkan 路径", "nodes":[...], "color":"#8a5b00"}
+         ],
+         "shared": [{"id":"s1","title":"dequeueBuffer","kind":"buffer"}]
+       }
+     ══════════════════════════════════════════════════════════════ */
+  function renderCompare(fig) {
+    const W = fig.width || 1100;
+    const H = fig.height || 520;
+    const { nk, ek } = kinds();
+    const branches = fig.branches || [];
+
+    let s = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}"
+         role="img" aria-label="${esc(fig.title || '对比图')}"
+         class="course-svg" data-fig="${esc(fig.id)}" data-figtype="compare">
+      <defs>${markerDefs(fig, ek)}</defs>`;
+
+    /* 分支泳道 */
+    branches.forEach(b => {
+      const x = b.x, w = b.w || 400;
+      const col = b.color || '#0b62d0';
+      /* 分支标题本身可以带 details（比如「EGL 路径：App 不碰 queueBuffer」
+         这段说明挂的是分支 id，不是某个节点 id）。
+         所以标题要渲染成可点击元素 —— 否则那段精心写就的说明
+         在页面上永远打不开，是死内容。 */
+      const bHasDetail = !!(fig.details && fig.details[b.id]);
+      s += `<g class="arch-lane">
+        <rect x="${x}" y="16" width="${w}" height="${H - 44}" rx="12"
+              fill="#f4f6f8" stroke="${col}" stroke-width="1.4" stroke-dasharray="7 5"/>
+        <text class="arch-lane-title${bHasDetail ? ' arch-node' : ''}"
+              ${bHasDetail ? `data-id="${esc(b.id)}" tabindex="0" role="button"
+               aria-label="${esc(b.title || b.id)}，按回车查看详细说明"` : ''}
+              x="${x + 18}" y="${42}" fill="${col}"
+              font-family="var(--font-mono)" font-size="15" font-weight="800"
+              letter-spacing=".05em">${esc(b.title || '')}</text>
+        ${b.sub ? `<text x="${x + 18}" y="${62}" fill="#5f6b78"
+              font-family="var(--font-body)" font-size="13">${esc(b.sub)}</text>` : ''}
+      </g>`;
+    });
+
+    /* 分支内的节点与连线 */
+    branches.forEach(b => {
+      const byId = {};
+      (b.nodes || []).forEach(n => { byId[n.id] = n; });
+
+      (b.edges || []).forEach(e => {
+        const a = byId[e.from], c = byId[e.to];
+        if (!a || !c) return;
+        const kind = ek[e.kind] ? e.kind : 'call';
+        const col = ek[kind].stroke;
+        const dash = ek[kind].dash ? ` stroke-dasharray="${ek[kind].dash}"` : '';
+        const x1 = a.x + a.w / 2, y1 = a.y + a.h;
+        const x2 = c.x + c.w / 2, y2 = c.y;
+        const midY = (y1 + y2) / 2;
+        s += `<path class="arch-edge" data-from="${esc(e.from)}" data-to="${esc(e.to)}"
+               d="M${x1},${y1} L${x1},${midY} L${x2},${midY} L${x2},${y2}"
+               fill="none" stroke="${col}" stroke-width="2.2"${dash}
+               marker-end="url(#ah-${esc(fig.id)}-${kind})"/>`;
+        if (e.label) {
+          const lw = textW(e.label, 14) + 16;
+          const lx = (x1 + x2) / 2 - lw / 2, ly = midY - 30;
+          s += `<g class="arch-elabel">
+            <rect x="${lx}" y="${ly}" width="${lw}" height="24" rx="5"
+                  fill="#ffffff" stroke="${col}" stroke-width="1"/>
+            <text x="${lx + lw / 2}" y="${ly + 16.5}" text-anchor="middle" fill="#1d2733"
+                  font-family="var(--font-body)" font-size="14">${esc(e.label)}</text>
+          </g>`;
+        }
+      });
+
+      (b.nodes || []).forEach(n => {
+        const k = nk[n.kind] || nk.call || FALLBACK_NODE.call;
+        const need = textW(n.title || n.id, 16) + 26;
+        const w = Math.max(n.w || 160, need);
+        const nHasDetail = !!(fig.details && fig.details[n.id]);
+        s += `<g class="arch-node${nHasDetail ? '' : ' no-detail'}" data-id="${esc(n.id)}" data-kind="${esc(n.kind || 'call')}"
+               ${nHasDetail ? 'tabindex="0" role="button"' : ''}
+               aria-label="${esc(n.title || n.id)}${nHasDetail ? '，按回车查看详细说明' : '，暂无详细说明'}">
+          <rect class="arch-box" x="${n.x}" y="${n.y}" width="${w}" height="${n.h || 54}" rx="10"
+                fill="${k.bg}" stroke="${k.stroke}" stroke-width="1.8"/>
+          <text x="${n.x + w / 2}" y="${n.y + (n.sub ? 23 : 32)}" text-anchor="middle"
+                fill="#1d2733" font-family="var(--font-body)" font-size="16"
+                font-weight="700">${esc(n.title || n.id)}</text>
+          ${n.sub ? `<text x="${n.x + w / 2}" y="${n.y + 43}" text-anchor="middle"
+                fill="#5f6b78" font-family="var(--font-body)" font-size="13">${esc(n.sub)}</text>` : ''}
+        </g>`;
+      });
+    });
+
+    s += `</svg>`;
+    return s;
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+     分派
+     ══════════════════════════════════════════════════════════════ */
+  const RENDERERS = {
+    sequence: renderSequence,
+    state: renderState,
+    compare: renderCompare,
+  };
+
+  function render(fig) {
+    const fn = RENDERERS[fig.type];
+    if (!fn) return null;
+    return fn(fig);
+  }
+
+  /* 主引擎的 mount 会调 renderSVG —— 新图种走自己的入口。
+     交互（点击开侧栏、悬停高亮、审计）复用主引擎，
+     所以这里只负责「把 SVG 塞进去」，其余交给主引擎。 */
+  global.CourseFigTypes = global.CourseFigTypes || {};
+  Object.keys(RENDERERS).forEach(k => { global.CourseFigTypes[k] = RENDERERS[k]; });
+
+  global.CourseFigRender = render;
+
+})(typeof window !== 'undefined' ? window : this);
+
+</script>
+<script>
+(function () {
+  var raw = document.getElementById('course-figures').textContent;
+  var figs = {};
+  (JSON.parse(raw) || []).forEach(function (f) { figs[f.id] = f; });
+  /* the engine's autoMount reads window.COURSE_FIGURES */
+  window.COURSE_FIGURES = figs;
+  if (window.CourseDiagram && window.CourseDiagram.autoMount) {
+    window.CourseDiagram.autoMount(document);
+  }
+})();
+</script>
+</body>
+</html>
